@@ -17,17 +17,22 @@ async function resolveVisionFileset() {
 
 export async function createVideoFaceLandmarker(): Promise<FaceLandmarker> {
   const vision = await resolveVisionFileset();
+  const baseConfig = {
+    runningMode: 'VIDEO' as const,
+    numFaces: 1,
+    minFaceDetectionConfidence: 0.5,
+    minFacePresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+  };
   try {
     return await FaceLandmarker.createFromOptions(vision, {
       baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },
-      runningMode: 'VIDEO',
-      numFaces: 1,
+      ...baseConfig,
     });
   } catch {
     return await FaceLandmarker.createFromOptions(vision, {
       baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'CPU' },
-      runningMode: 'VIDEO',
-      numFaces: 1,
+      ...baseConfig,
     });
   }
 }
@@ -36,17 +41,22 @@ export function getSharedImageFaceLandmarker(): Promise<FaceLandmarker> {
   if (!cachedImageLandmarker) {
     cachedImageLandmarker = (async () => {
       const vision = await resolveVisionFileset();
+      const baseConfig = {
+        runningMode: 'IMAGE' as const,
+        numFaces: 1,
+        minFaceDetectionConfidence: 0.45,
+        minFacePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
+      };
       try {
         return await FaceLandmarker.createFromOptions(vision, {
           baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },
-          runningMode: 'IMAGE',
-          numFaces: 1,
+          ...baseConfig,
         });
       } catch {
         return await FaceLandmarker.createFromOptions(vision, {
           baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'CPU' },
-          runningMode: 'IMAGE',
-          numFaces: 1,
+          ...baseConfig,
         });
       }
     })();
