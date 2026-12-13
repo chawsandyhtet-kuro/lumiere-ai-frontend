@@ -92,12 +92,12 @@ async function startServer() {
 
       const ai = getGeminiClient();
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.5-flash-lite',
         contents: `Client Profile & Studio State:\n${contextLines || 'No face scan run yet — personalize gently based on their question and selected studio depth.'}\n\n${
           transcript ? `Recent conversation:\n${transcript}\n\n` : ''
         }Client Message: ${message}`,
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction: `You are LUMIÈRE Stylist, a luxury editorial makeup artist and beauty concierge inside the LUMIÈRE.AI virtual studio.
 Available 12 signature studio looks (always choose the closest anchor key from these exact IDs for recommendedLookKey):
 ${LOOK_CATALOG_SUMMARY}
@@ -207,10 +207,12 @@ Rules:
       const store = typeof body.store === 'string' ? body.store : 'Any Store (Best Match)';
       const budgetTier = typeof body.budgetTier === 'string' ? body.budgetTier : 'mid';
       const ownedProducts = typeof body.ownedProducts === 'string' ? body.ownedProducts.trim() : '';
+      const customLookSummary =
+        typeof body.customLookSummary === 'string' ? body.customLookSummary.trim() : '';
 
       const budgetDesc =
         budgetTier === 'budget'
-          ? 'Budget / Everyday (total under ฿1,500 THB — prioritize Thai drugstore, K-beauty, C-beauty, and accessible gems like 4U2, Srichand, Charmiss, Cathy Doll, Meilinda, La Glace, Peripera, Rom&nd, Bohktoh)'
+          ? 'Budget / Drugstore (total under ฿1,500 THB — prioritize Thai drugstore, K-beauty, C-beauty, and accessible gems like 4U2, Srichand, Charmiss, Cathy Doll, Meilinda, La Glace, Peripera, Rom&nd, Bohktoh)'
           : budgetTier === 'luxury'
           ? 'Luxury Editorial (total ฿3,500+ THB — prestige & luxury artistry brands such as Rare Beauty, NARS, Dior, Charlotte Tilbury, Fenty Beauty, Hourglass, Makeup By Mario, YSL, Giorgio Armani)'
           : 'Mid-Range Studio (total between ฿1,500 and ฿3,500 THB — curated mix of cult mid-tier brands and standout Thai/Asian beauty icons like Rare Beauty minis, Clio, Rom&nd, 4U2, NARS, MAC, Inglot, Judydoll, Nessychoice)';
@@ -226,10 +228,10 @@ Rules:
 
       const ai = getGeminiClient();
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.5-flash-lite',
         contents: `Build a complete 8-step product routine in Thai Baht (THB) for:
 - Look: ${lookName} (key: ${lookKey})
-- Aesthetic Details: ${lookVibe}
+- Aesthetic Details: ${customLookSummary || lookVibe}
 - Complexion / Skin Depth: ${skinToneLabel}
 - Undertone: ${undertone}
 - Color Season: ${colorSeason}
@@ -237,25 +239,25 @@ Rules:
 - Budget Tier: ${budgetDesc}
 ${ownedProducts ? `- Products Client Already Owns: ${ownedProducts}` : '- Products Client Already Owns: None listed'}`,
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction: `You are LUMIÈRE.AI's luxury Thai & global beauty buyer and editorial makeup artist.
 Return a complete, accurate 8-step real-world makeup routine in Thai Baht (THB ฿) tailored to the requested look, complexion, undertone, store, and budget tier.
 
 You MUST return exactly 8 steps in this exact order:
 1. Primer & Skin Prep
-2. Foundation / Skin Tint & Concealer
-3. Bronzer & Contour
-4. Blush & Highlighter
-5. Eyeshadow & Eyeliner
-6. Cluster Lashes & Bond
-7. Lip Liner & Glossy Lip Combo
-8. Setting Powder & Setting Spray
+2. Foundation / Skin Tint
+3. Concealer
+4. Brows
+5. Eyeshadow
+6. Eyeliner & Wispy Lashes
+7. Blush, Bronzer & Highlighter
+8. Lip Liner & Gloss
 
 ${
   ownedProducts
     ? `CRITICAL — HONOR PRODUCTS CLIENT ALREADY OWNS (INCLUDING BROAD INPUTS):
 The client listed owned products: "${ownedProducts}".
-Check each of the 8 steps carefully. If ANY product in their owned list clearly covers that step's category (e.g. primer/sunscreen/serum -> Step 1; foundation/cushion/skin tint/concealer -> Step 2; bronzer/contour -> Step 3; blush/highlighter -> Step 4; eyeshadow/eyeliner -> Step 5; lashes/mascara/lash glue/bond -> Step 6; lip liner/lipstick/lip oil/gloss/tint -> Step 7; setting powder/spray/mist -> Step 8):
+Check each of the 8 steps carefully. If ANY product in their owned list clearly covers that step's category (e.g. primer/sunscreen/serum -> Step 1; foundation/cushion/skin tint -> Step 2; concealer -> Step 3; brow gel/pencil -> Step 4; eyeshadow -> Step 5; eyeliner/lashes/mascara/lash glue -> Step 6; blush/bronzer/contour/highlighter -> Step 7; lip liner/lipstick/lip oil/gloss/tint -> Step 8):
 - Set isOwned: true, estimatedThb: 0, and priceDisplay: "฿0".
 - Set brandAndProduct to the client's exact owned product name (e.g. "Dior Foundation" or "4U2 Blush").
 - Set shade to "From Your Bag" (or the exact shade they typed).
@@ -407,7 +409,7 @@ Rules:
 
       const ai = getGeminiClient();
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: 'gemini-3.5-flash-lite',
         contents: `Recommend ONE fresh alternative product + shade for Step ${stepNumber} (${stepTitle}):
 - Currently Shown Product (DO NOT repeat this): ${currentBrandAndProduct || 'None'}
 - Look: ${lookName} (key: ${lookKey}) — ${lookVibe}
@@ -416,7 +418,7 @@ Rules:
 - Budget Tier: ${budgetDesc}
 ${ownedProducts ? `- Client Already Owns: ${ownedProducts}` : ''}`,
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           systemInstruction: `You are LUMIÈRE.AI's Thai & global beauty buyer. Return ONE replacement purchasable product for the requested step that is clearly different from "${currentBrandAndProduct}" (choose a different brand or formula). Match the shade to ${skinToneLabel} (${undertone} undertone), keep estimatedThb realistic in Thai Baht (integer > 0), and set recommendedStore to one of: Konvy, Eveandboy, Sephora Thailand.`,
           responseMimeType: 'application/json',
           responseSchema: {

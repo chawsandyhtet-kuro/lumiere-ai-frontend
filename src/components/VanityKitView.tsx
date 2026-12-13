@@ -18,6 +18,7 @@ import {
 import {
   BeautyStore,
   BudgetTier,
+  CustomAiLook,
   FaceAnalysisResponse,
   fetchVanityKit,
   getStoreSearchUrl,
@@ -33,6 +34,8 @@ interface VanityKitViewProps {
   selectedSkinToneId: ModelSkinToneId;
   onSelectSkinTone: (id: ModelSkinToneId) => void;
   analysis: FaceAnalysisResponse | null;
+  activeCustomLook?: CustomAiLook | null;
+  onClearCustomLook?: () => void;
   onLaunchStudio: () => void;
 }
 
@@ -59,6 +62,8 @@ export function VanityKitView({
   selectedSkinToneId,
   onSelectSkinTone,
   analysis,
+  activeCustomLook = null,
+  onClearCustomLook,
   onLaunchStudio,
 }: VanityKitViewProps) {
   const skinTone = getSkinToneById(selectedSkinToneId);
@@ -83,8 +88,10 @@ export function VanityKitView({
   const [error, setError] = useState<string | null>(null);
   const [copiedList, setCopiedList] = useState(false);
   const [selectedBuySteps, setSelectedBuySteps] = useState<Record<number, boolean>>({});
+  const [manualOwnedSteps, setManualOwnedSteps] = useState<Record<number, boolean>>({});
 
   const activeLook = getLookByKey(selectedLookKey);
+  const displayLookName = activeCustomLook ? `Custom AI · ${activeCustomLook.name}` : activeLook.name;
 
   useEffect(() => {
     if (detectedUndertone) {
@@ -98,9 +105,13 @@ export function VanityKitView({
     setError(null);
     setLoading(true);
     try {
+      const customLookSummary = activeCustomLook
+        ? `Custom AI Look "${activeCustomLook.name}": lip liner ${activeCustomLook.lipLinerHex}, lip fill ${activeCustomLook.lipFillHex} (${activeCustomLook.lipFinish}), blush ${activeCustomLook.blushHex} (${activeCustomLook.blushPlacement}), bronzer ${activeCustomLook.bronzerHex}, shadow ${activeCustomLook.shadowHex}, lashes ${activeCustomLook.lashStyle}.`
+        : undefined;
+
       const result = await fetchVanityKit({
         lookKey: activeLook.key,
-        lookName: activeLook.name,
+        lookName: displayLookName,
         lookVibe: activeLook.vibe,
         skinToneLabel: skinTone.label,
         undertone,
@@ -108,8 +119,10 @@ export function VanityKitView({
         store,
         budgetTier,
         ownedProducts,
+        customLookSummary,
       });
       setKit(result);
+      setManualOwnedSteps({});
       const initialBuySelection: Record<number, boolean> = {};
       result.steps.forEach((s) => {
         const owned = Boolean(s.isOwned || s.estimatedThb === 0);
@@ -122,9 +135,10 @@ export function VanityKitView({
       setLoading(false);
     }
   }, [
+    activeCustomLook,
     activeLook.key,
-    activeLook.name,
     activeLook.vibe,
+    displayLookName,
     skinTone.label,
     skinTone.defaultSeason,
     undertone,
@@ -142,6 +156,20 @@ export function VanityKitView({
     }
   }, [ownedProducts]);
 
+  const isStepOwned = (step: VanityStepItem): boolean => {
+    if (typeof manualOwnedSteps[step.stepNumber] === 'boolean') {
+      return manualOwnedSteps[step.stepNumber];
+    }
+    return Boolean(step.isOwned || step.estimatedThb === 0);
+  };
+
+  const toggleManualOwnedStep = (step: VanityStepItem) => {
+    const currentlyOwned = isStepOwned(step);
+    const nextOwned = !currentlyOwned;
+    setManualOwnedSteps((prev) => ({ ...prev, [step.stepNumber]: nextOwned }));
+    setSelectedBuySteps((prev) => ({ ...prev, [step.stepNumber]: !nextOwned }));
+  };
+
   const handleSwapStep = async (step: VanityStepItem) => {
     if (swappingStep !== null || loading) return;
     setError(null);
@@ -152,7 +180,7 @@ export function VanityKitView({
         stepTitle: step.stepTitle,
         currentBrandAndProduct: step.brandAndProduct,
         lookKey: activeLook.key,
-        lookName: activeLook.name,
+        lookName: displayLookName,
         lookVibe: activeLook.vibe,
         skinToneLabel: skinTone.label,
         undertone,
@@ -176,6 +204,7 @@ export function VanityKitView({
           totalEstimatedThb: nextTotal,
         };
       });
+      setManualOwnedSteps((prev) => ({ ...prev, [step.stepNumber]: false }));
       setSelectedBuySteps((prev) => ({
         ...prev,
         [step.stepNumber]: true,
@@ -196,24 +225,24 @@ export function VanityKitView({
 
   const basketTotalThb = kit
     ? kit.steps.reduce((sum, s) => {
+        if (isStepOwned(s)) return sum;
         if (!selectedBuySteps[s.stepNumber]) return sum;
-        if (s.isOwned || s.estimatedThb === 0) return sum;
         return sum + (Number(s.estimatedThb) || 0);
       }, 0)
     : 0;
 
   const basketSelectedCount = kit
-    ? kit.steps.filter((s) => Boolean(selectedBuySteps[s.stepNumber]) && !s.isOwned && s.estimatedThb > 0).length
+    ? kit.steps.filter((s) => !isStepOwned(s) && Boolean(selectedBuySteps[s.stepNumber]) && s.estimatedThb > 0).length
     : 0;
 
   const handleCopyShoppingList = async () => {
     if (!kit) return;
     const buySteps = kit.steps.filter(
-      (s) => Boolean(selectedBuySteps[s.stepNumber]) && !s.isOwned && s.estimatedThb > 0
+      (s) => !isStepOwned(s) && Boolean(selectedBuySteps[s.stepNumber]) && s.estimatedThb > 0
     );
-    const ownedSteps = kit.steps.filter((s) => Boolean(s.isOwned || s.estimatedThb === 0));
+    const ownedSteps = kit.steps.filter((s) => isStepOwned(s));
     const lines = [
-      `LUMIÈRE.AI Buy List — ${activeLook.name} (${store})`,
+      `LUMIÈRE.AI Buy List — ${displayLookName} (${store})`,
       `Complexion: ${skinTone.label} · ${undertone} Undertone`,
       '',
       ...(buySteps.length > 0
@@ -227,7 +256,7 @@ export function VanityKitView({
         ? [
             '',
             'Already in Your Bag (฿0):',
-            ...ownedSteps.map((s) => `- ${s.stepTitle}: ${s.brandAndProduct}`),
+            ...ownedSteps.map((s) => `- ${s.stepTitle}: Using your own item (${s.shade || s.brandAndProduct})`),
           ]
         : []),
       '',
@@ -243,14 +272,14 @@ export function VanityKitView({
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-20">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-8 md:pb-20">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6 sm:mb-8">
         <div>
-          <p className="text-[11px] sm:text-xs font-semibold tracking-[0.14em] uppercase text-[#D16B8A] mb-2">
+          <p className="text-[11px] sm:text-xs font-semibold tracking-[0.14em] uppercase text-[#BE2E5B] mb-2">
             8-Step Shoppable Routine · Thailand Retail &amp; THB Estimates
           </p>
-          <h1 className="font-serif-editorial font-semibold text-3xl sm:text-5xl text-[#1E1B1C] tracking-tight leading-none">
+          <h1 className="font-serif-editorial font-semibold text-3xl sm:text-5xl text-[#181517] tracking-tight leading-none">
             Curated Vanity Kit
           </h1>
         </div>
@@ -258,7 +287,7 @@ export function VanityKitView({
         <button
           type="button"
           onClick={onLaunchStudio}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white hover:bg-[#F8EBEF] border border-[#1E1B1C]/12 text-xs font-semibold text-[#1E1B1C] transition-colors self-start md:self-auto whitespace-nowrap"
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/85 hover:bg-[#F8EBEF] border border-[#1E1B1C]/12 text-xs font-semibold text-[#1E1B1C] transition-colors self-start md:self-auto whitespace-nowrap"
         >
           <Sparkles className="w-3.5 h-3.5 text-[#D16B8A]" />
           <span>Preview Look in Live Studio</span>
@@ -266,7 +295,41 @@ export function VanityKitView({
       </div>
 
       {/* Synced Controls Panel */}
-      <section className="bg-white rounded-3xl p-5 sm:p-7 border border-[#1E1B1C]/8 shadow-[0_14px_38px_rgba(30,27,28,0.04)] mb-8">
+      <section className="bg-white/85 backdrop-blur-xl rounded-3xl p-5 sm:p-7 border border-white/90 shadow-[0_14px_38px_rgba(209,107,138,0.08)] mb-8">
+        {activeCustomLook && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#F8EBEF] border border-[#D16B8A]/25">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Sparkles className="w-4 h-4 text-[#D16B8A] shrink-0" />
+              <span className="text-xs font-semibold text-[#1E1B1C]">
+                Synced Custom AI Look: <span className="text-[#BC5877]">{activeCustomLook.name}</span>
+              </span>
+              <div className="flex items-center gap-1">
+                {[
+                  activeCustomLook.lipLinerHex,
+                  activeCustomLook.lipFillHex,
+                  activeCustomLook.blushHex,
+                  activeCustomLook.shadowHex,
+                ].map((hex, i) => (
+                  <span
+                    key={`${hex}-${i}`}
+                    className="w-3.5 h-3.5 rounded-full border border-black/15"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+            </div>
+            {onClearCustomLook && (
+              <button
+                type="button"
+                onClick={onClearCustomLook}
+                className="text-[11px] font-semibold text-[#665E61] hover:text-[#1E1B1C] underline"
+              >
+                Use Preset Look Instead
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-6">
           {/* Look Picker */}
           <div>
@@ -408,7 +471,7 @@ export function VanityKitView({
             <label htmlFor="owned-products" className="block text-xs font-semibold text-[#1E1B1C] mb-1.5">
               Products I Already Own{' '}
               <span className="font-normal text-[#665E61]">
-                (Saved automatically — matching steps switch to ฿0 with tailored tips)
+                (Saved automatically — or toggle any step below as Already Owned)
               </span>
             </label>
             <input
@@ -430,7 +493,7 @@ export function VanityKitView({
             <button
               type="submit"
               disabled={loading}
-              className="inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-full bg-[#D16B8A] hover:bg-[#BC5877] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors shadow-[0_10px_26px_rgba(209,107,138,0.24)] whitespace-nowrap shrink-0"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-full bg-[#BE2E5B] hover:bg-[#A4244C] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors shadow-[0_10px_26px_rgba(190,46,91,0.24)] whitespace-nowrap shrink-0"
             >
               {loading ? (
                 <RefreshCw className="w-4 h-4 animate-spin" />
@@ -469,7 +532,7 @@ export function VanityKitView({
           {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
             <div
               key={n}
-              className="bg-white rounded-3xl p-6 border border-[#1E1B1C]/8 animate-pulse space-y-3"
+              className="bg-white/80 rounded-3xl p-6 border border-white/90 animate-pulse space-y-3"
             >
               <div className="h-4 w-24 bg-[#F8EBEF] rounded-full" />
               <div className="h-6 w-3/4 bg-[#FAF7F8] rounded-xl" />
@@ -484,14 +547,14 @@ export function VanityKitView({
       {kit && !loading && (
         <>
           {/* Summary & Dynamic Basket Total THB Bar */}
-          <div className="rounded-3xl bg-[#F8EBEF] p-6 sm:p-7 border border-[#D16B8A]/25 mb-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
+          <div className="rounded-3xl bg-[#F8EBEF]/90 backdrop-blur-xl p-6 sm:p-7 border border-white/85 shadow-[0_14px_38px_rgba(209,107,138,0.1)] mb-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
             <div className="max-w-2xl">
               <p className="text-xs font-semibold text-[#D16B8A] mb-1">
-                {activeLook.name} · {store} Edit
+                {displayLookName} · {store} Edit
               </p>
               <p className="text-sm text-[#1E1B1C] leading-relaxed">{kit.summary}</p>
               {kit.ownedTip && (
-                <p className="mt-2.5 text-xs text-[#665E61] bg-white/75 rounded-2xl px-4 py-2.5 border border-[#D16B8A]/15">
+                <p className="mt-2.5 text-xs text-[#665E61] bg-white/80 rounded-2xl px-4 py-2.5 border border-[#D16B8A]/15">
                   <strong className="text-[#1E1B1C]">From Your Bag:</strong> {kit.ownedTip}
                 </p>
               )}
@@ -506,9 +569,9 @@ export function VanityKitView({
                   ~฿{basketTotalThb.toLocaleString()}
                 </span>
                 <span className="block text-[10px] text-[#665E61]">
-                  {kit.steps.some((s) => s.isOwned || s.estimatedThb === 0)
-                    ? 'Excludes ฿0 owned bag items & unchecked steps'
-                    : 'Tick or untick items below to customize your buy list'}
+                  {kit.steps.some((s) => isStepOwned(s))
+                    ? 'Excludes ฿0 items already in your bag & unchecked steps'
+                    : 'Tick to buy or mark any step as Already Owned'}
                 </span>
               </div>
 
@@ -526,7 +589,7 @@ export function VanityKitView({
           {/* 8-Step Itemized Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {kit.steps.map((step) => {
-              const isOwnedStep = Boolean(step.isOwned || step.estimatedThb === 0);
+              const ownedStep = isStepOwned(step);
               const isIncludedInBuyList = Boolean(selectedBuySteps[step.stepNumber]);
               const stepStore: RetailerName =
                 step.recommendedStore ||
@@ -539,12 +602,12 @@ export function VanityKitView({
               return (
                 <article
                   key={step.stepNumber}
-                  className={`rounded-3xl p-6 border shadow-[0_12px_34px_rgba(30,27,28,0.04)] flex flex-col justify-between transition-opacity ${
-                    isOwnedStep
+                  className={`rounded-3xl p-6 border shadow-[0_12px_34px_rgba(30,27,28,0.04)] flex flex-col justify-between transition-all ${
+                    ownedStep
                       ? 'bg-[#FAFDFB] border-emerald-600/25'
                       : isIncludedInBuyList
-                      ? 'bg-white border-[#1E1B1C]/8'
-                      : 'bg-white/75 border-[#1E1B1C]/8 opacity-75'
+                      ? 'bg-white/90 border-white'
+                      : 'bg-white/70 border-white/75 opacity-80'
                   }`}
                 >
                   <div>
@@ -553,9 +616,9 @@ export function VanityKitView({
                         <span className="px-3 py-1 rounded-full bg-[#F8EBEF] text-[#BC5877] text-[11px] font-semibold">
                           Step 0{step.stepNumber}
                         </span>
-                        {isOwnedStep ? (
+                        {ownedStep ? (
                           <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-600/20 text-emerald-700 text-[10px] font-semibold">
-                            Already in Your Bag • ฿0
+                            In Your Bag • ฿0
                           </span>
                         ) : (
                           <span className="px-2.5 py-1 rounded-full bg-[#FAF7F8] border border-[#1E1B1C]/8 text-[#1E1B1C] text-[10px] font-semibold">
@@ -564,7 +627,7 @@ export function VanityKitView({
                         )}
                       </div>
                       <span className="font-mono-tabular text-xs font-semibold text-[#1E1B1C] bg-[#FAF7F8] px-2.5 py-1 rounded-full shrink-0">
-                        {isOwnedStep ? '฿0' : `${step.priceDisplay || `~฿${step.estimatedThb}`} · est.`}
+                        {ownedStep ? '฿0' : `${step.priceDisplay || `~฿${step.estimatedThb}`} · est.`}
                       </span>
                     </div>
 
@@ -576,17 +639,19 @@ export function VanityKitView({
                     </h2>
 
                     <p className="text-xs text-[#1E1B1C] mb-3">
-                      <span className="text-[#665E61]">{isOwnedStep ? 'Status:' : 'Shade:'}</span>{' '}
-                      <strong className={isOwnedStep ? 'text-emerald-700' : 'text-[#D16B8A]'}>
-                        {isOwnedStep ? 'In Your Vanity Bag' : step.shade}
+                      <span className="text-[#665E61]">{ownedStep ? 'Status:' : 'Shade:'}</span>{' '}
+                      <strong className={ownedStep ? 'text-emerald-700' : 'text-[#D16B8A]'}>
+                        {ownedStep ? `Using Your Bag Item (${step.shade})` : step.shade}
                       </strong>
                     </p>
 
                     <p className="text-xs text-[#665E61] leading-relaxed mb-3">
-                      {step.placementTip}
+                      {ownedStep
+                        ? `Smart Bag Tip: Apply your existing ${step.stepTitle.toLowerCase()} with light, buildable layers to match the "${step.shade}" depth shown in the Studio mirror.`
+                        : step.placementTip}
                     </p>
 
-                    {isOwnedStep && step.optionalShadeMatch && (
+                    {ownedStep && step.optionalShadeMatch && (
                       <p className="text-[11px] text-[#665E61] bg-white rounded-xl px-3 py-2 border border-emerald-600/15 mb-4">
                         <strong className="text-[#1E1B1C]">Optional Shade-Match Pick:</strong>{' '}
                         {step.optionalShadeMatch.replace(/^Optional Shade-Match Pick:\s*/i, '')}
@@ -595,20 +660,39 @@ export function VanityKitView({
                   </div>
 
                   <div className="pt-2 space-y-3">
-                    {!isOwnedStep && (
-                      <label className="flex items-center gap-2 text-xs font-medium text-[#1E1B1C] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={isIncludedInBuyList}
-                          onChange={() => toggleBuyStep(step.stepNumber)}
-                          className="w-4 h-4 rounded accent-[#D16B8A] cursor-pointer"
-                        />
-                        <span>Include in Buy List</span>
-                      </label>
-                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {!ownedStep ? (
+                        <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1E1B1C] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={isIncludedInBuyList}
+                            onChange={() => toggleBuyStep(step.stepNumber)}
+                            className="w-4 h-4 rounded accent-[#D16B8A] cursor-pointer"
+                          />
+                          <span>Check to Buy (+฿{Number(step.estimatedThb || 0).toLocaleString()})</span>
+                        </label>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Excluded from Basket</span>
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => toggleManualOwnedStep(step)}
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          ownedStep
+                            ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                            : 'bg-[#F8EBEF] text-[#BC5877] hover:bg-[#D16B8A] hover:text-white'
+                        }`}
+                      >
+                        {ownedStep ? 'Already Owned ✓' : 'I Already Own This'}
+                      </button>
+                    </div>
 
                     <div className="flex items-center gap-2">
-                      {isOwnedStep ? (
+                      {ownedStep ? (
                         <span className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-600/15 text-xs font-semibold whitespace-nowrap">
                           <Check className="w-3.5 h-3.5 shrink-0" />
                           <span>Using Your Own Item</span>

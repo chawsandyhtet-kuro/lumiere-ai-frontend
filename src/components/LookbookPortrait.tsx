@@ -2,123 +2,154 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { Download, SlidersHorizontal } from 'lucide-react';
 import {
-  FROZEN_MODEL_IMAGE,
   getSkinToneById,
   MakeupLook,
   ModelSkinToneId,
 } from '../data/looks';
+import type { CustomAiLook } from '../services/lumiereApi';
 import { renderMakeupOnCanvas } from '../utils/arMakeupRenderer';
+import { DEMO_PORTRAIT_FALLBACK_LANDMARKS } from '../utils/demoFallbackLandmarks';
 import { getSharedImageFaceLandmarker } from '../utils/faceLandmarker';
-import { getRecoloredModelCanvas } from '../utils/skinRecolor';
 
-let frozenModelLandmarks: NormalizedLandmark[] | null = null;
+const portraitLandmarksCache = new Map<string, NormalizedLandmark[]>();
 
 interface LookbookPortraitProps {
   look: MakeupLook;
   skinToneId: ModelSkinToneId;
+  customLook?: CustomAiLook | null;
+  intensity?: number;
   backendRenderedUrl?: string;
   isFetchingBackend?: boolean;
+  hideControls?: boolean;
+  mirrorFrame?: boolean;
   className?: string;
 }
 
 /**
- * Single locked symmetrical portrait (`FROZEN_MODEL_IMAGE`).
- * Switching skin tones recolors ONLY masked skin/neck pixels via `getRecoloredModelCanvas`
- * so the model's face, hair, eyes, and pose remain 100% identical across all tones & looks.
+ * Renders the active real studio-lit portrait (`skinTone.imageUrl`) for Fair Ivory, Light Medium,
+ * Golden Olive / Tan, or Rich Deep, runs MediaPipe FaceLandmarker (`IMAGE`) per portrait with
+ * calibrated fallback landmarks, and draws the DPR-synced TikTok AR makeup canvas directly on top.
  */
 export function LookbookPortrait({
   look,
   skinToneId,
+  customLook = null,
+  intensity = 92,
   backendRenderedUrl,
   isFetchingBackend = false,
+  hideControls = false,
+  mirrorFrame = false,
   className = '',
 }: LookbookPortraitProps) {
+  const skinTone = getSkinToneById(skinToneId);
+  const portraitSrc = skinTone.imageUrl;
+
   const [splitActive, setSplitActive] = useState(false);
   const [splitPercent, setSplitPercent] = useState(48);
   const [viewMode, setViewMode] = useState<'mesh' | 'server'>('mesh');
-  const [landmarks, setLandmarks] = useState<NormalizedLandmark[] | null>(frozenModelLandmarks);
+  const [landmarksBySrc, setLandmarksBySrc] = useState<Record<string, NormalizedLandmark[]>>({});
+  const [imgVersion, setImgVersion] = useState(0);
+  const [layoutVersion, setLayoutVersion] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
-  const skinTone = getSkinToneById(skinToneId);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const skinCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const makeupCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const detectBaseLandmarks = useCallback(async (img: HTMLImageElement) => {
-    if (frozenModelLandmarks) {
-      setLandmarks(frozenModelLandmarks);
-      return;
-    }
-    try {
-      const landmarker = await getSharedImageFaceLandmarker();
-      const result = landmarker.detect(img);
-      const lm = result.faceLandmarks?.[0];
-      if (lm) {
-        frozenModelLandmarks = lm;
-        setLandmarks(lm);
+  const activeLandmarks =
+    landmarksBySrc[portraitSrc] ||
+    portraitLandmarksCache.get(portraitSrc) ||
+    DEMO_PORTRAIT_FALLBACK_LANDMARKS;
+
+  const detectPortraitLandmarks = useCallback(
+    async (img: HTMLImageElement, src: string) => {
+      setImgVersion((v) => v + 1);
+      const cached = portraitLandmarksCache.get(src);
+      if (cached) {
+        setLandmarksBySrc((prev) => (prev[src] ? prev : { ...prev, [src]: cached }));
+        return;
       }
-    } catch {
-      // Fail gracefully if offline
+      try {
+        const landmarker = await getSharedImageFaceLandmarker();
+        const result = landmarker.detect(img);
+        const lm = result.faceLandmarks?.[0];
+        if (lm) {
+          portraitLandmarksCache.set(src, lm);
+          setLandmarksBySrc((prev) => ({ ...prev, [src]: lm }));
+        }
+      } catch {
+        // Fallback anatomical landmarks keep makeup visible immediately even offline
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      detectPortraitLandmarks(img, portraitSrc);
     }
+  }, [portraitSrc, detectPortraitLandmarks]);
+
+  // Keep canvas crisp at devicePixelRatio when container resizes
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setLayoutVersion((v) => v + 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
 
+  // Reset to live mesh canvas whenever user picks a preset look, skin tone, or custom AI look
   useEffect(() => {
-    const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0 && !landmarks) {
-      detectBaseLandmarks(img);
-    }
-  }, [landmarks, detectBaseLandmarks]);
+    setViewMode('mesh');
+  }, [look.key, customLook, skinToneId]);
 
-  // Draw recolored bare-skin canvas (100% locked face/hair/pose)
-  useEffect(() => {
-    const img = imgRef.current;
-    const skinCanvas = skinCanvasRef.current;
-    if (!img || !img.complete || img.naturalWidth === 0 || !skinCanvas || !landmarks) return;
-
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
-    if (skinCanvas.width !== w || skinCanvas.height !== h) {
-      skinCanvas.width = w;
-      skinCanvas.height = h;
-    }
-
-    const sctx = skinCanvas.getContext('2d');
-    if (!sctx) return;
-
-    const recolored = getRecoloredModelCanvas(img, landmarks, skinToneId);
-    sctx.clearRect(0, 0, w, h);
-    if (recolored) {
-      sctx.drawImage(recolored, 0, 0, w, h);
-    } else {
-      sctx.drawImage(img, 0, 0, w, h);
-    }
-  }, [skinToneId, landmarks]);
-
-  // Draw skin-tone-calibrated makeup overlay
+  // Draw DPR-synced skin-tone-calibrated makeup overlay directly over the portrait
   useEffect(() => {
     const canvas = makeupCanvasRef.current;
     const img = imgRef.current;
-    if (!canvas || !img) return;
+    const container = containerRef.current;
+    if (!canvas) return;
 
-    const w = img.naturalWidth || 900;
-    const h = img.naturalHeight || 1200;
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    const rect = container?.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const natW = img && img.naturalWidth > 0 ? img.naturalWidth : 900;
+    const natH = img && img.naturalHeight > 0 ? img.naturalHeight : 1200;
+    const targetW =
+      rect && rect.width > 20
+        ? Math.max(natW, Math.min(1800, Math.round(rect.width * dpr)))
+        : natW;
+    const targetH = Math.round((targetW * natH) / Math.max(1, natW));
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, w, h);
+    ctx.clearRect(0, 0, targetW, targetH);
 
-    if (landmarks) {
-      renderMakeupOnCanvas(ctx, landmarks, look, 90, w, h, {
-        skinToneId,
-        splitPercent: splitActive ? splitPercent : undefined,
-      });
-    }
-  }, [look, skinToneId, landmarks, splitActive, splitPercent]);
+    renderMakeupOnCanvas(ctx, activeLandmarks, look, intensity, targetW, targetH, {
+      skinToneId,
+      customLook,
+      splitPercent: splitActive ? splitPercent : undefined,
+    });
+  }, [
+    look,
+    customLook,
+    skinToneId,
+    portraitSrc,
+    activeLandmarks,
+    splitActive,
+    splitPercent,
+    intensity,
+    imgVersion,
+    layoutVersion,
+  ]);
 
   const updateSplitFromClientX = (clientX: number) => {
     const el = containerRef.current;
@@ -128,9 +159,12 @@ export function LookbookPortrait({
     setSplitPercent(Math.max(8, Math.min(92, Math.round(pct))));
   };
 
+  const showingServerPng = Boolean(
+    !customLook && backendRenderedUrl && viewMode === 'server' && !splitActive
+  );
+
   const handleSaveSnapshot = () => {
     const img = imgRef.current;
-    const skinCanvas = skinCanvasRef.current;
     const overlay = makeupCanvasRef.current;
     if (!img || !img.complete) return;
 
@@ -142,11 +176,7 @@ export function LookbookPortrait({
     const ctx = out.getContext('2d');
     if (!ctx) return;
 
-    if (skinCanvas && skinCanvas.width > 0) {
-      ctx.drawImage(skinCanvas, 0, 0, w, h);
-    } else {
-      ctx.drawImage(img, 0, 0, w, h);
-    }
+    ctx.drawImage(img, 0, 0, w, h);
 
     if (showingServerPng && backendRenderedUrl) {
       const hdImg = new Image();
@@ -162,22 +192,23 @@ export function LookbookPortrait({
     if (overlay && overlay.width > 0) {
       ctx.drawImage(overlay, 0, 0, w, h);
     }
-    triggerDownload(out, `lumiere-${look.key}-${skinTone.id}.png`);
+    triggerDownload(
+      out,
+      `lumiere-${customLook ? 'custom-ai' : look.key}-${skinTone.id}.png`
+    );
   };
-
-  const showingServerPng = Boolean(backendRenderedUrl && viewMode === 'server' && !splitActive);
 
   return (
     <div
       ref={containerRef}
       onPointerDown={(e) => {
-        if (!splitActive) return;
+        if (!splitActive || hideControls) return;
         setIsDragging(true);
         e.currentTarget.setPointerCapture(e.pointerId);
         updateSplitFromClientX(e.clientX);
       }}
       onPointerMove={(e) => {
-        if (!isDragging || !splitActive) return;
+        if (!isDragging || !splitActive || hideControls) return;
         updateSplitFromClientX(e.clientX);
       }}
       onPointerUp={(e) => {
@@ -186,25 +217,21 @@ export function LookbookPortrait({
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
       }}
-      className={`relative aspect-[3/4] w-full rounded-3xl overflow-hidden bg-[#F8EBEF] shadow-[0_24px_60px_rgba(30,27,28,0.08)] border border-black/5 select-none ${
-        splitActive ? 'cursor-ew-resize touch-none' : ''
-      } ${className}`}
+      className={`relative aspect-[3/4] w-full overflow-hidden bg-[#F4F2F0] select-none ${
+        mirrorFrame
+          ? 'rounded-t-full rounded-b-[2.5rem] shadow-[0_28px_70px_rgba(24,21,23,0.12)] border border-[#181517]/8'
+          : 'rounded-3xl shadow-[0_24px_60px_rgba(30,27,28,0.08)] border border-black/5'
+      } ${splitActive && !hideControls ? 'cursor-ew-resize touch-none' : ''} ${className}`}
     >
-      {/* Hidden/Base Frozen Bare-Skin Source Image */}
+      {/* Active Real Studio Model Portrait (Fair Ivory / Light Medium / Golden Olive / Rich Deep) */}
       <img
         ref={imgRef}
-        src={FROZEN_MODEL_IMAGE}
+        src={portraitSrc}
         crossOrigin="anonymous"
-        alt="Studio model bare-skin base portrait"
+        alt={`${skinTone.label} studio model portrait`}
         referrerPolicy="no-referrer"
-        onLoad={(e) => detectBaseLandmarks(e.currentTarget)}
+        onLoad={(e) => detectPortraitLandmarks(e.currentTarget, portraitSrc)}
         className="w-full h-full object-cover object-top"
-      />
-
-      {/* Pixel-Locked Recolored Skin & Neck Canvas */}
-      <canvas
-        ref={skinCanvasRef}
-        className="absolute inset-0 w-full h-full object-cover object-top pointer-events-none"
       />
 
       {/* 478-Landmark Calibrated Makeup Canvas Overlay */}
@@ -225,74 +252,80 @@ export function LookbookPortrait({
       )}
 
       {/* Interactive Before/After Drag Divider */}
-      {splitActive && (
+      {splitActive && !hideControls && (
         <div
           style={{ left: `${splitPercent}%` }}
           className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_12px_rgba(30,27,28,0.45)] pointer-events-none z-20"
         >
           <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-white text-[#1E1B1C] shadow-md border border-black/10 flex items-center justify-center">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#D16B8A]" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#BE2E5B]" />
           </div>
-          <span className="absolute bottom-4 -left-16 bg-[#1E1B1C]/85 text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
+          <span className="absolute bottom-4 -left-16 bg-[#181517]/85 text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
             Before
           </span>
-          <span className="absolute bottom-4 left-2.5 bg-[#D16B8A] text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
+          <span className="absolute bottom-4 left-2.5 bg-[#BE2E5B] text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
             After
           </span>
         </div>
       )}
 
       {/* Top Corner Controls */}
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2 z-30"
-      >
-        <div className="inline-flex items-center gap-1.5 flex-wrap">
-          <span className="px-3 py-1 rounded-full bg-white/90 backdrop-blur-md text-[11px] font-medium text-[#1E1B1C] shadow-xs">
-            {showingServerPng ? `${look.shortName} · Server HD` : `${look.shortName}`}
-          </span>
+      {!hideControls && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2 z-30"
+        >
+          <div className="inline-flex items-center gap-1.5 flex-wrap">
+            <span className="px-3 py-1 rounded-full bg-white/90 backdrop-blur-md text-[11px] font-medium text-[#181517] shadow-xs">
+              {customLook
+                ? `Custom AI · ${customLook.name}`
+                : showingServerPng
+                ? `${look.shortName} · Server HD`
+                : `${look.shortName}`}
+            </span>
 
-          {backendRenderedUrl && !splitActive && (
+            {!customLook && backendRenderedUrl && !splitActive && (
+              <button
+                type="button"
+                onClick={() => setViewMode((m) => (m === 'mesh' ? 'server' : 'mesh'))}
+                className="px-2.5 py-1 rounded-full bg-white/90 hover:bg-white backdrop-blur-md text-[10px] font-semibold text-[#BE2E5B] shadow-xs transition-colors whitespace-nowrap shrink-0"
+              >
+                {viewMode === 'mesh' ? 'View HD' : 'View Live Mesh'}
+              </button>
+            )}
+            {!customLook && !backendRenderedUrl && isFetchingBackend && !splitActive && (
+              <span className="px-2.5 py-1 rounded-full bg-white/80 backdrop-blur-md text-[10px] text-[#665E61]">
+                Syncing HD...
+              </span>
+            )}
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setViewMode((m) => (m === 'mesh' ? 'server' : 'mesh'))}
-              className="px-2.5 py-1 rounded-full bg-white/90 hover:bg-white backdrop-blur-md text-[10px] font-semibold text-[#D16B8A] shadow-xs transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setSplitActive((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+                splitActive
+                  ? 'bg-[#BE2E5B] text-white'
+                  : 'bg-[#181517]/85 hover:bg-[#181517] text-white'
+              }`}
             >
-              {viewMode === 'mesh' ? 'View HD' : 'View Live Mesh'}
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>{splitActive ? 'Split On' : 'Before / After'}</span>
             </button>
-          )}
-          {!backendRenderedUrl && isFetchingBackend && !splitActive && (
-            <span className="px-2.5 py-1 rounded-full bg-white/80 backdrop-blur-md text-[10px] text-[#665E61]">
-              Syncing HD...
-            </span>
-          )}
-        </div>
 
-        <div className="inline-flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSplitActive((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
-              splitActive
-                ? 'bg-[#D16B8A] text-white'
-                : 'bg-[#1E1B1C]/85 hover:bg-[#1E1B1C] text-white'
-            }`}
-          >
-            <SlidersHorizontal className="w-3 h-3" />
-            <span>{splitActive ? 'Split On' : 'Before / After'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSaveSnapshot}
-            title="Save Look Snapshot"
-            aria-label="Save Look Snapshot"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#1E1B1C] shadow-sm transition-colors shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={handleSaveSnapshot}
+              title="Save Look Snapshot"
+              aria-label="Save Look Snapshot"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#181517] shadow-sm transition-colors shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

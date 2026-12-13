@@ -13,14 +13,15 @@ import {
   MessageSquareHeart,
   RefreshCw,
   Send,
+  ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  SwitchCamera,
   Upload,
   Wand2,
 } from 'lucide-react';
 import {
   classifySkinHexTier,
-  FROZEN_MODEL_IMAGE,
   getLookByKey,
   getSkinToneById,
   LOOK_CATEGORIES,
@@ -39,9 +40,9 @@ import {
   renderHdStudioLook,
   resolveLookKey,
 } from '../services/lumiereApi';
-import { renderMakeupOnCanvas } from '../utils/arMakeupRenderer';
+import { renderMakeupOnCanvas, ZoneOpacities } from '../utils/arMakeupRenderer';
+import { DEMO_PORTRAIT_FALLBACK_LANDMARKS } from '../utils/demoFallbackLandmarks';
 import { createVideoFaceLandmarker, getSharedImageFaceLandmarker } from '../utils/faceLandmarker';
-import { getRecoloredModelCanvas } from '../utils/skinRecolor';
 
 interface StudioViewProps {
   selectedLookKey: LookKey;
@@ -50,6 +51,8 @@ interface StudioViewProps {
   onSelectSkinTone: (id: ModelSkinToneId) => void;
   analysis: FaceAnalysisResponse | null;
   onAnalysisComplete: (result: FaceAnalysisResponse) => void;
+  activeCustomLook: CustomAiLook | null;
+  onSelectCustomLook: (look: CustomAiLook | null) => void;
   onOpenVanityKit: () => void;
 }
 
@@ -72,6 +75,14 @@ const STYLIST_QUICK_CHIPS = [
   'Everyday look for my face shape',
 ];
 
+const DEFAULT_ZONE_OPACITIES: ZoneOpacities = {
+  base: 0.55,
+  brows: 0.9,
+  eyes: 1,
+  blush: 1,
+  lips: 1,
+};
+
 const staticLandmarkCache = new Map<string, NormalizedLandmark[]>();
 
 export function StudioView({
@@ -81,11 +92,18 @@ export function StudioView({
   onSelectSkinTone,
   analysis,
   onAnalysisComplete,
+  activeCustomLook,
+  onSelectCustomLook,
   onOpenVanityKit,
 }: StudioViewProps) {
   const [inputMode, setInputMode] = useState<InputMode>('camera');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [activeCategory, setActiveCategory] = useState<LookCategory>('all');
   const [intensity, setIntensity] = useState<number>(88);
+  const [zoneOpacities, setZoneOpacities] = useState<ZoneOpacities>(DEFAULT_ZONE_OPACITIES);
+  const [showZoneControls, setShowZoneControls] = useState<boolean>(false);
+  const [mobileControlsOpen, setMobileControlsOpen] = useState<boolean>(false);
+  const [lightingLabel, setLightingLabel] = useState<string>('Balanced Light');
   const [splitPercent, setSplitPercent] = useState<number>(50);
   const [splitEnabled, setSplitEnabled] = useState<boolean>(false);
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
@@ -93,20 +111,24 @@ export function StudioView({
   // Camera & MediaPipe state
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isInAppBrowser, setIsInAppBrowser] = useState(false);
   const [landmarkerReady, setLandmarkerReady] = useState(false);
   const [landmarkerLoading, setLandmarkerLoading] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
 
-  // Upload Portrait state (kept strictly separate from Demo Portrait)
+  // Upload Portrait state
   const [uploadedFile, setUploadedFile] = useState<Blob | null>(null);
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string | null>(null);
   const [uploadLandmarks, setUploadLandmarks] = useState<NormalizedLandmark[] | null>(null);
 
-  // Studio Demo Portrait state (frozen head-to-shoulders portrait)
+  // Studio Demo Portrait state (initialized immediately with calibrated fallback landmarks)
   const [demoFile, setDemoFile] = useState<Blob | null>(null);
   const [demoLandmarks, setDemoLandmarks] = useState<NormalizedLandmark[] | null>(
-    staticLandmarkCache.get(FROZEN_MODEL_IMAGE) || null
+    staticLandmarkCache.get(getSkinToneById(selectedSkinToneId).imageUrl) ||
+      DEMO_PORTRAIT_FALLBACK_LANDMARKS
   );
+  const [staticImgVersion, setStaticImgVersion] = useState(0);
+  const [staticLayoutVersion, setStaticLayoutVersion] = useState(0);
 
   const [hdRenderedUrl, setHdRenderedUrl] = useState<string | null>(null);
   const [hdRendering, setHdRendering] = useState(false);
@@ -125,14 +147,14 @@ export function StudioView({
   const [stylistInput, setStylistInput] = useState('');
   const [stylistLoading, setStylistLoading] = useState(false);
   const [stylistError, setStylistError] = useState<string | null>(null);
-  const [activeCustomLook, setActiveCustomLook] = useState<CustomAiLook | null>(null);
 
   // Refs
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const splitTargetRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const arCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const demoSkinCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lumaCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const demoBlobCacheRef = useRef<Map<string, Blob>>(new Map());
   const photoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const uploadedImgRef = useRef<HTMLImageElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -140,13 +162,20 @@ export function StudioView({
   const videoLandmarkerRef = useRef<FaceLandmarker | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastVideoTimeRef = useRef<number>(-1);
+  const lastLumaSampleAtRef = useRef<number>(0);
+  const lightingBoostRef = useRef<number>(1.0);
+  const faceDetectedRef = useRef<boolean>(false);
+  const lastWebcamLandmarksRef = useRef<NormalizedLandmark[] | null>(null);
+  const webcamDirtyRef = useRef<boolean>(false);
 
   const activeLook = getLookByKey(selectedLookKey);
   const selectedSkinTone = getSkinToneById(selectedSkinToneId);
   const activeLookRef = useRef(activeLook);
   const activeCustomLookRef = useRef<CustomAiLook | null>(activeCustomLook);
   const intensityRef = useRef(intensity);
+  const zoneOpacitiesRef = useRef<ZoneOpacities>(zoneOpacities);
   const splitRef = useRef({ enabled: splitEnabled, percent: splitPercent });
+  const facingModeRef = useRef<'user' | 'environment'>(facingMode);
   const detectedToneTierRef = useRef<SkinCalibrationTier>(
     classifySkinHexTier(analysis?.color_profile?.detected_skin_hex)
   );
@@ -161,20 +190,38 @@ export function StudioView({
       : MAKEUP_LOOKS.filter((l) => l.category === activeCategory);
 
   useEffect(() => {
+    setIsInAppBrowser(/Line|Instagram|FBAN|FBAV|TikTok/i.test(navigator.userAgent || ''));
+  }, []);
+
+  useEffect(() => {
     activeLookRef.current = activeLook;
+    webcamDirtyRef.current = true;
   }, [activeLook]);
 
   useEffect(() => {
     activeCustomLookRef.current = activeCustomLook;
+    webcamDirtyRef.current = true;
   }, [activeCustomLook]);
 
   useEffect(() => {
     intensityRef.current = intensity;
+    webcamDirtyRef.current = true;
   }, [intensity]);
 
   useEffect(() => {
+    zoneOpacitiesRef.current = zoneOpacities;
+    webcamDirtyRef.current = true;
+  }, [zoneOpacities]);
+
+  useEffect(() => {
     splitRef.current = { enabled: splitEnabled, percent: splitPercent };
+    webcamDirtyRef.current = true;
   }, [splitEnabled, splitPercent]);
+
+  useEffect(() => {
+    facingModeRef.current = facingMode;
+    webcamDirtyRef.current = true;
+  }, [facingMode]);
 
   useEffect(() => {
     detectedToneTierRef.current = classifySkinHexTier(analysis?.color_profile?.detected_skin_hex);
@@ -201,6 +248,10 @@ export function StudioView({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    faceDetectedRef.current = false;
     setCameraReady(false);
     setFaceDetected(false);
   }, []);
@@ -213,151 +264,320 @@ export function StudioView({
     });
     setHdError(null);
     setAnalysisError(null);
-    const cached = staticLandmarkCache.get(tone.imageUrl) || null;
-    if (cached) setDemoLandmarks(cached);
+    setDemoLandmarks(staticLandmarkCache.get(tone.imageUrl) || DEMO_PORTRAIT_FALLBACK_LANDMARKS);
 
-    if (!demoFile) {
-      try {
-        const resp = await fetch(tone.imageUrl);
-        const blob = await resp.blob();
-        setDemoFile(blob);
-      } catch {
-        setAnalysisError('Could not load demo portrait.');
-      }
-    }
-  }, [selectedSkinToneId, demoFile]);
-
-  const startCamera = useCallback(async (forcePrompt = false) => {
-    setCameraError(null);
-    stopCamera();
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Live camera access is unavailable or blocked in this window.');
+    const cachedBlob = demoBlobCacheRef.current.get(tone.imageUrl);
+    if (cachedBlob) {
+      setDemoFile(cachedBlob);
       return;
     }
 
-    if (!forcePrompt && navigator.permissions?.query) {
-      try {
-        const perm = await navigator.permissions.query({ name: 'camera' as PermissionName });
-        if (perm.state === 'denied') {
-          setCameraError(
-            'Camera access is blocked in your browser settings. Allow camera permission or try the Studio Demo AI or Upload Photo below.'
-          );
-          return;
-        }
-      } catch {
-        // permissions.query('camera') unsupported on some browsers; fall through to getUserMedia
-      }
-    }
-
+    setDemoFile(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } },
-        audio: false,
-      });
-      streamRef.current = stream;
+      const resp = await fetch(tone.imageUrl);
+      if (!resp.ok) throw new Error('Failed to load demo portrait.');
+      const blob = await resp.blob();
+      demoBlobCacheRef.current.set(tone.imageUrl, blob);
+      setDemoFile(blob);
+    } catch {
+      setAnalysisError('Could not load demo portrait.');
+    }
+  }, [selectedSkinToneId]);
 
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-        setCameraReady(true);
+  const startCamera = useCallback(
+    async (forcePrompt = false, requestedFacing: 'user' | 'environment' = facingModeRef.current) => {
+      setCameraError(null);
+      stopCamera();
+      lastVideoTimeRef.current = -1;
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError('Open in Safari for Live AR Camera (in-app browsers block camera access)');
+        return;
       }
 
-      ensureVideoLandmarker().catch(() => {
-        // Non-fatal if offline; camera preview continues
-      });
+      if (!forcePrompt && navigator.permissions?.query) {
+        try {
+          const perm = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          if (perm.state === 'denied') {
+            setCameraError(
+              isInAppBrowser
+                ? 'Open in Safari for Live AR Camera (in-app browsers block camera access)'
+                : 'Camera access is blocked in browser settings. Open in Safari or upload a selfie photo below.'
+            );
+            return;
+          }
+        } catch {
+          // permissions.query('camera') unsupported on Safari; fall through
+        }
+      }
 
-      const renderFrame = () => {
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: requestedFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch (constraintErr) {
+          const isPermissionOrHardwareLock =
+            constraintErr instanceof DOMException &&
+            (constraintErr.name === 'NotAllowedError' ||
+              constraintErr.name === 'PermissionDeniedError' ||
+              constraintErr.name === 'NotReadableError');
+          if (isPermissionOrHardwareLock) {
+            throw constraintErr;
+          }
+          // Safari / iOS fallback if specific resolution or facingMode constraints fail
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+
+        streamRef.current = stream;
+
         const video = videoRef.current;
-        const canvas = arCanvasRef.current;
-        if (!video || !canvas || video.readyState < 2) {
-          rafRef.current = requestAnimationFrame(renderFrame);
-          return;
+        if (video) {
+          video.setAttribute('autoplay', 'true');
+          video.setAttribute('playsinline', 'true');
+          video.setAttribute('webkit-playsinline', 'true');
+          video.muted = true;
+          video.srcObject = stream;
+          if (video.readyState < 1) {
+            await new Promise<void>((resolve) => {
+              const onMeta = () => {
+                video.removeEventListener('loadedmetadata', onMeta);
+                resolve();
+              };
+              video.addEventListener('loadedmetadata', onMeta);
+              window.setTimeout(resolve, 1400);
+            });
+          }
+          await video.play();
+          setCameraReady(true);
         }
 
-        const vw = video.videoWidth || 640;
-        const vh = video.videoHeight || 480;
-        if (canvas.width !== vw || canvas.height !== vh) {
-          canvas.width = vw;
-          canvas.height = vh;
-        }
+        ensureVideoLandmarker().catch(() => {
+          // Non-fatal if offline; mirror preview remains live
+        });
 
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, vw, vh);
-          const landmarker = videoLandmarkerRef.current;
-          if (landmarker && video.currentTime !== lastVideoTimeRef.current) {
-            lastVideoTimeRef.current = video.currentTime;
+        let lastCw = 0;
+        let lastCh = 0;
+
+        const renderFrame = () => {
+          const vid = videoRef.current;
+          const displayCanvas = arCanvasRef.current;
+          const container = viewportRef.current;
+
+          if (!vid || !displayCanvas || !container || vid.readyState < 2 || vid.videoWidth === 0) {
+            rafRef.current = requestAnimationFrame(renderFrame);
+            return;
+          }
+
+          const rect = container.getBoundingClientRect();
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const cw = Math.max(240, Math.min(1440, Math.round(rect.width * dpr)));
+          const ch = Math.max(240, Math.min(1440, Math.round(rect.height * dpr)));
+
+          if (displayCanvas.width !== cw || displayCanvas.height !== ch) {
+            displayCanvas.width = cw;
+            displayCanvas.height = ch;
+            webcamDirtyRef.current = true;
+          }
+          if (cw !== lastCw || ch !== lastCh) {
+            lastCw = cw;
+            lastCh = ch;
+            webcamDirtyRef.current = true;
+          }
+
+          const vw = vid.videoWidth;
+          const vh = vid.videoHeight;
+
+          const now = performance.now();
+          if (now - lastLumaSampleAtRef.current > 1000) {
+            lastLumaSampleAtRef.current = now;
             try {
-              const result = landmarker.detectForVideo(video, performance.now());
-              const lm = result.faceLandmarks?.[0];
-              if (lm) {
-                setFaceDetected(true);
-                const effectiveSplit = splitRef.current.enabled
-                  ? 100 - splitRef.current.percent
-                  : undefined;
-
-                if (typeof effectiveSplit === 'number') {
-                  // Because both video and canvas use -scale-x-100, left of screen = [effectiveSplit..100%] in raw canvas
-                  ctx.save();
-                  ctx.beginPath();
-                  ctx.rect(0, 0, (effectiveSplit / 100) * vw, vh);
-                  ctx.clip();
-                  renderMakeupOnCanvas(
-                    ctx,
-                    lm,
-                    activeLookRef.current,
-                    intensityRef.current,
-                    vw,
-                    vh,
-                    {
-                      toneTier: detectedToneTierRef.current,
-                      customLook: activeCustomLookRef.current,
-                    }
-                  );
-                  ctx.restore();
-                } else {
-                  renderMakeupOnCanvas(
-                    ctx,
-                    lm,
-                    activeLookRef.current,
-                    intensityRef.current,
-                    vw,
-                    vh,
-                    {
-                      toneTier: detectedToneTierRef.current,
-                      customLook: activeCustomLookRef.current,
-                    }
-                  );
+              if (!lumaCanvasRef.current) {
+                lumaCanvasRef.current = document.createElement('canvas');
+                lumaCanvasRef.current.width = 24;
+                lumaCanvasRef.current.height = 24;
+              }
+              const lctx = lumaCanvasRef.current.getContext('2d', { willReadFrequently: true });
+              if (lctx) {
+                lctx.drawImage(vid, vw * 0.3, vh * 0.2, vw * 0.4, vh * 0.4, 0, 0, 24, 24);
+                const px = lctx.getImageData(0, 0, 24, 24).data;
+                let sumL = 0;
+                const count = px.length / 4;
+                for (let i = 0; i < px.length; i += 4) {
+                  sumL += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
                 }
-              } else {
+                const avgL = sumL / Math.max(1, count);
+                if (avgL < 85) {
+                  lightingBoostRef.current = 1.24;
+                  setLightingLabel('Low-Light +Boost');
+                } else if (avgL < 115) {
+                  lightingBoostRef.current = 1.12;
+                  setLightingLabel('Soft Indoor');
+                } else if (avgL > 185) {
+                  lightingBoostRef.current = 0.92;
+                  setLightingLabel('Bright Daylight');
+                } else {
+                  lightingBoostRef.current = 1.0;
+                  setLightingLabel('Balanced Light');
+                }
+              }
+            } catch {
+              // ignore luma sampling errors
+            }
+          }
+
+          const landmarker = videoLandmarkerRef.current;
+          let shouldRedrawOverlay = false;
+
+          if (landmarker && vid.readyState >= 2 && vid.videoWidth > 0 && vid.currentTime !== lastVideoTimeRef.current) {
+            lastVideoTimeRef.current = vid.currentTime;
+            try {
+              const result = landmarker.detectForVideo(vid, now);
+              const lm = result.faceLandmarks?.[0] || null;
+              lastWebcamLandmarksRef.current = lm;
+              shouldRedrawOverlay = true;
+              if (lm) {
+                if (!faceDetectedRef.current) {
+                  faceDetectedRef.current = true;
+                  setFaceDetected(true);
+                }
+              } else if (faceDetectedRef.current) {
+                faceDetectedRef.current = false;
                 setFaceDetected(false);
               }
             } catch {
-              // ignore transient frame error
+              // ignore transient frame error on Safari background/resume
+            }
+          } else if (webcamDirtyRef.current) {
+            shouldRedrawOverlay = true;
+          }
+
+          if (shouldRedrawOverlay) {
+            webcamDirtyRef.current = false;
+            const dctx = displayCanvas.getContext('2d');
+            if (dctx) {
+              dctx.clearRect(0, 0, cw, ch);
+              const lm = lastWebcamLandmarksRef.current;
+              if (lm) {
+                // Map normalized [0..1] video coordinates through exact object-cover crop onto container canvas
+                const scale = Math.max(cw / vw, ch / vh);
+                const dw = vw * scale;
+                const dh = vh * scale;
+                const dx = (cw - dw) * 0.5;
+                const dy = (ch - dh) * 0.5;
+                const mappedLandmarks = lm.map((p) => ({
+                  ...p,
+                  x: (p.x * dw + dx) / cw,
+                  y: (p.y * dh + dy) / ch,
+                }));
+
+                dctx.save();
+                if (splitRef.current.enabled) {
+                  const frac = splitRef.current.percent / 100;
+                  dctx.beginPath();
+                  if (facingModeRef.current === 'user') {
+                    // Mirrored via CSS scaleX(-1): screen right ("After") maps to canvas [0..(1-frac)*cw]
+                    dctx.rect(0, 0, Math.max(0, (1 - frac) * cw), ch);
+                  } else {
+                    dctx.rect(frac * cw, 0, Math.max(0, (1 - frac) * cw), ch);
+                  }
+                  dctx.clip();
+                }
+
+                renderMakeupOnCanvas(
+                  dctx,
+                  mappedLandmarks,
+                  activeLookRef.current,
+                  intensityRef.current,
+                  cw,
+                  ch,
+                  {
+                    toneTier: detectedToneTierRef.current,
+                    customLook: activeCustomLookRef.current,
+                    zoneOpacities: zoneOpacitiesRef.current,
+                    lightingBoost: lightingBoostRef.current,
+                  }
+                );
+                dctx.restore();
+              }
             }
           }
-        }
+
+          rafRef.current = requestAnimationFrame(renderFrame);
+        };
 
         rafRef.current = requestAnimationFrame(renderFrame);
-      };
-
-      rafRef.current = requestAnimationFrame(renderFrame);
-    } catch {
-      setCameraError('Live camera access is unavailable or blocked in this window.');
-    }
-  }, [ensureVideoLandmarker, stopCamera]);
+      } catch (err) {
+        if (
+          err instanceof DOMException &&
+          (err.name === 'NotAllowedError' ||
+            err.name === 'PermissionDeniedError' ||
+            err.name === 'NotReadableError')
+        ) {
+          setCameraError(
+            isInAppBrowser
+              ? 'Open in Safari for Live AR Camera (in-app browsers block camera access)'
+              : 'Camera permission was declined or unavailable. Allow camera access in Safari, or upload a selfie photo below.'
+          );
+        } else {
+          setCameraError('Open in Safari for Live AR Camera (in-app browsers block camera access)');
+        }
+      }
+    },
+    [ensureVideoLandmarker, isInAppBrowser, stopCamera]
+  );
 
   useEffect(() => {
     if (inputMode === 'camera') {
-      startCamera();
+      startCamera(false, facingMode);
     } else {
       stopCamera();
     }
     return () => {
       stopCamera();
     };
-  }, [inputMode, startCamera, stopCamera]);
+  }, [inputMode, facingMode, startCamera, stopCamera]);
+
+  // Recover iOS Safari video playback & canvas WebGL context after app backgrounding
+  useEffect(() => {
+    const canvas = arCanvasRef.current;
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      webcamDirtyRef.current = true;
+    };
+    const handleContextRestored = () => {
+      lastVideoTimeRef.current = -1;
+      webcamDirtyRef.current = true;
+    };
+    canvas?.addEventListener('webglcontextlost', handleContextLost);
+    canvas?.addEventListener('webglcontextrestored', handleContextRestored);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && inputMode === 'camera') {
+        const vid = videoRef.current;
+        if (vid && vid.srcObject) {
+          lastVideoTimeRef.current = -1;
+          webcamDirtyRef.current = true;
+          vid.play().catch(() => {
+            // ignore autoplay resume guard if stream needs re-tap
+          });
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      canvas?.removeEventListener('webglcontextlost', handleContextLost);
+      canvas?.removeEventListener('webglcontextrestored', handleContextRestored);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [inputMode]);
 
   // Keep demo portrait synchronized if user switches skin tone while in Demo mode
   useEffect(() => {
@@ -383,6 +603,7 @@ export function StudioView({
 
   const detectStaticImageLandmarks = useCallback(
     async (imgEl: HTMLImageElement, mode: 'demo' | 'upload', sourceUrl?: string) => {
+      setStaticImgVersion((v) => v + 1);
       if (sourceUrl && staticLandmarkCache.has(sourceUrl)) {
         const cached = staticLandmarkCache.get(sourceUrl)!;
         if (mode === 'demo') setDemoLandmarks(cached);
@@ -396,10 +617,13 @@ export function StudioView({
         if (lm && sourceUrl && !sourceUrl.startsWith('blob:')) {
           staticLandmarkCache.set(sourceUrl, lm);
         }
-        if (mode === 'demo') setDemoLandmarks(lm);
-        else setUploadLandmarks(lm);
+        if (mode === 'demo') {
+          setDemoLandmarks(lm || DEMO_PORTRAIT_FALLBACK_LANDMARKS);
+        } else {
+          setUploadLandmarks(lm);
+        }
       } catch {
-        if (mode === 'demo') setDemoLandmarks(null);
+        if (mode === 'demo') setDemoLandmarks(DEMO_PORTRAIT_FALLBACK_LANDMARKS);
         else setUploadLandmarks(null);
       }
     },
@@ -407,54 +631,53 @@ export function StudioView({
   );
 
   useEffect(() => {
-    if (inputMode === 'camera' || !activeStaticUrl || hdRenderedUrl || activeStaticLandmarks) return;
+    if (inputMode === 'camera' || !activeStaticUrl || hdRenderedUrl) return;
     const img = uploadedImgRef.current;
     if (img && img.complete && img.naturalWidth > 0) {
       detectStaticImageLandmarks(img, inputMode, activeStaticUrl);
     }
-  }, [inputMode, activeStaticUrl, hdRenderedUrl, activeStaticLandmarks, detectStaticImageLandmarks]);
+  }, [inputMode, activeStaticUrl, hdRenderedUrl, detectStaticImageLandmarks]);
 
-  // Recolor ONLY masked skin & neck pixels on the frozen Studio Demo Portrait
+  // Keep static portrait overlay crisp at devicePixelRatio when viewport resizes
   useEffect(() => {
-    if (inputMode !== 'demo' || hdRenderedUrl) return;
-    const img = uploadedImgRef.current;
-    const skinCanvas = demoSkinCanvasRef.current;
-    if (!img || !img.complete || img.naturalWidth === 0 || !skinCanvas || !demoLandmarks) return;
+    if (inputMode === 'camera') return;
+    const el = splitTargetRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setStaticLayoutVersion((v) => v + 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [inputMode, uploadedPreviewUrl, hdRenderedUrl]);
 
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
-    if (skinCanvas.width !== w || skinCanvas.height !== h) {
-      skinCanvas.width = w;
-      skinCanvas.height = h;
-    }
-    const sctx = skinCanvas.getContext('2d');
-    if (!sctx) return;
-
-    const recolored = getRecoloredModelCanvas(img, demoLandmarks, selectedSkinToneId);
-    sctx.clearRect(0, 0, w, h);
-    if (recolored) {
-      sctx.drawImage(recolored, 0, 0, w, h);
-    } else {
-      sctx.drawImage(img, 0, 0, w, h);
-    }
-  }, [inputMode, hdRenderedUrl, demoLandmarks, selectedSkinToneId]);
-
-  // Draw static photo / demo portrait overlay
+  // Draw DPR-synced static photo / demo portrait overlay
   useEffect(() => {
     if (inputMode === 'camera' || !activeStaticUrl || hdRenderedUrl) return;
     const canvas = photoCanvasRef.current;
     const img = uploadedImgRef.current;
-    if (!canvas || !img || !img.complete || !activeStaticLandmarks) return;
+    const container = splitTargetRef.current;
+    const lm = inputMode === 'demo' ? activeStaticLandmarks || DEMO_PORTRAIT_FALLBACK_LANDMARKS : activeStaticLandmarks;
+    if (!canvas || !lm) return;
 
-    const w = img.naturalWidth || 900;
-    const h = img.naturalHeight || 1200;
-    canvas.width = w;
-    canvas.height = h;
+    const rect = container?.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const natW = img && img.naturalWidth > 0 ? img.naturalWidth : 900;
+    const natH = img && img.naturalHeight > 0 ? img.naturalHeight : 1200;
+    const targetW =
+      rect && rect.width > 20
+        ? Math.max(natW, Math.min(1800, Math.round(rect.width * dpr)))
+        : natW;
+    const targetH = Math.round((targetW * natH) / Math.max(1, natW));
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, w, h);
-    renderMakeupOnCanvas(ctx, activeStaticLandmarks, activeLook, intensity, w, h, {
+    ctx.clearRect(0, 0, targetW, targetH);
+    renderMakeupOnCanvas(ctx, lm, activeLook, intensity, targetW, targetH, {
       skinToneId: inputMode === 'demo' ? selectedSkinToneId : undefined,
       toneTier:
         inputMode === 'demo'
@@ -462,6 +685,7 @@ export function StudioView({
           : classifySkinHexTier(analysis?.color_profile?.detected_skin_hex),
       splitPercent: splitEnabled ? splitPercent : undefined,
       customLook: activeCustomLook,
+      zoneOpacities,
     });
   }, [
     inputMode,
@@ -471,11 +695,14 @@ export function StudioView({
     activeLook,
     activeCustomLook,
     intensity,
+    zoneOpacities,
     splitEnabled,
     splitPercent,
     selectedSkinToneId,
     selectedSkinTone.tier,
     analysis?.color_profile?.detected_skin_hex,
+    staticImgVersion,
+    staticLayoutVersion,
   ]);
 
   const handleFileSelected = (file: File) => {
@@ -513,28 +740,41 @@ export function StudioView({
 
   const handleSaveLookSnapshot = () => {
     if (inputMode === 'camera') {
-      const video = videoRef.current;
+      const vid = videoRef.current;
       const overlay = arCanvasRef.current;
-      if (!video || !cameraReady || video.readyState < 2) return;
-      const w = video.videoWidth || 640;
-      const h = video.videoHeight || 480;
+      if (!vid || !overlay || !cameraReady || overlay.width === 0 || vid.videoWidth === 0) return;
+
+      const cw = overlay.width;
+      const ch = overlay.height;
+      const vw = vid.videoWidth;
+      const vh = vid.videoHeight;
       const out = document.createElement('canvas');
-      out.width = w;
-      out.height = h;
-      const ctx = out.getContext('2d');
-      if (!ctx) return;
-      ctx.translate(w, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(video, 0, 0, w, h);
-      if (overlay && overlay.width > 0) {
-        ctx.drawImage(overlay, 0, 0, w, h);
+      out.width = cw;
+      out.height = ch;
+      const octx = out.getContext('2d');
+      if (!octx) return;
+
+      const scale = Math.max(cw / vw, ch / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      const dx = (cw - dw) * 0.5;
+      const dy = (ch - dh) * 0.5;
+      const mirrorX = facingModeRef.current === 'user';
+
+      octx.save();
+      if (mirrorX) {
+        octx.translate(cw, 0);
+        octx.scale(-1, 1);
       }
+      octx.drawImage(vid, dx, dy, dw, dh);
+      octx.drawImage(overlay, 0, 0, cw, ch);
+      octx.restore();
+
       downloadCanvasPng(out, `lumiere-${activeCustomLook ? 'custom-ai' : activeLook.key}-live.png`);
       return;
     }
 
     const img = uploadedImgRef.current;
-    const demoSkin = demoSkinCanvasRef.current;
     const overlay = photoCanvasRef.current;
     if (!img || !img.complete) return;
     const w = img.naturalWidth || 900;
@@ -545,11 +785,7 @@ export function StudioView({
     const ctx = out.getContext('2d');
     if (!ctx) return;
 
-    if (inputMode === 'demo' && !hdRenderedUrl && demoSkin && demoSkin.width > 0) {
-      ctx.drawImage(demoSkin, 0, 0, w, h);
-    } else {
-      ctx.drawImage(img, 0, 0, w, h);
-    }
+    ctx.drawImage(img, 0, 0, w, h);
     if (!hdRenderedUrl && overlay && overlay.width > 0) {
       ctx.drawImage(overlay, 0, 0, w, h);
     }
@@ -558,12 +794,19 @@ export function StudioView({
 
   const getActivePhotoBlob = async (): Promise<Blob | null> => {
     if (inputMode === 'demo') {
-      if (demoSkinCanvasRef.current && demoSkinCanvasRef.current.width > 0) {
-        return await new Promise<Blob | null>((resolve) => {
-          demoSkinCanvasRef.current?.toBlob((b) => resolve(b), 'image/jpeg', 0.92);
-        });
+      const cached = demoBlobCacheRef.current.get(selectedSkinTone.imageUrl);
+      if (cached) return cached;
+      if (demoFile) return demoFile;
+      try {
+        const resp = await fetch(selectedSkinTone.imageUrl);
+        if (!resp.ok) return null;
+        const blob = await resp.blob();
+        demoBlobCacheRef.current.set(selectedSkinTone.imageUrl, blob);
+        setDemoFile(blob);
+        return blob;
+      } catch {
+        return null;
       }
-      return demoFile;
     }
     return uploadedFile;
   };
@@ -582,16 +825,18 @@ export function StudioView({
 
       if (inputMode === 'camera') {
         const video = videoRef.current;
-        if (!video || !cameraReady || video.readyState < 2) {
+        if (!video || !cameraReady || video.readyState < 2 || video.videoWidth === 0) {
           throw new Error('Turn on your camera or switch to Studio Demo Portrait first.');
         }
         const captureCanvas = document.createElement('canvas');
-        captureCanvas.width = video.videoWidth || 640;
-        captureCanvas.height = video.videoHeight || 480;
+        captureCanvas.width = video.videoWidth;
+        captureCanvas.height = video.videoHeight;
         const cctx = captureCanvas.getContext('2d');
         if (!cctx) throw new Error('Could not capture camera frame.');
-        cctx.translate(captureCanvas.width, 0);
-        cctx.scale(-1, 1);
+        if (facingModeRef.current === 'user') {
+          cctx.translate(captureCanvas.width, 0);
+          cctx.scale(-1, 1);
+        }
         cctx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
 
         fileToAnalyze = await new Promise<Blob>((resolve, reject) => {
@@ -721,110 +966,129 @@ export function StudioView({
   const recommendedKey = resolveLookKey(topMatch?.key || topMatch?.look || topMatch?.name);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 pb-16">
-      {/* Studio Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6 sm:mb-8">
+    <div className="max-w-6xl mx-auto px-3 sm:px-6 pb-8 md:pb-16">
+      {/* Studio Header (compact on mobile so 54dvh mirror + preset pills sit above bottom dock) */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-2 md:gap-4 mb-2.5 sm:mb-8">
         <div>
-          <p className="text-[11px] sm:text-xs font-semibold tracking-[0.14em] uppercase text-[#D16B8A] mb-1.5">
+          <p className="hidden sm:block text-xs font-semibold tracking-[0.14em] uppercase text-[#BE2E5B] mb-1">
             Real-Time AR Mirror · Personal Beauty Concierge
           </p>
-          <h1 className="font-serif-editorial font-semibold text-3xl sm:text-5xl text-[#1E1B1C] tracking-tight leading-none">
+          <h1 className="font-serif-editorial font-semibold text-xl sm:text-5xl text-[#181517] tracking-tight leading-none">
             Live Virtual Studio
           </h1>
         </div>
 
-        {/* Input Mode Switcher — Live Camera always stays clickable */}
-        <div className="inline-flex items-center p-1 bg-white rounded-full border border-[#1E1B1C]/10 shadow-xs overflow-x-auto no-scrollbar max-w-full self-start md:self-auto">
-          <button
-            type="button"
-            onClick={() => {
-              setCameraError(null);
-              if (inputMode === 'camera') {
-                startCamera(true);
-              } else {
-                setInputMode('camera');
-              }
-            }}
-            className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              inputMode === 'camera'
-                ? 'bg-[#D16B8A] text-white'
-                : 'text-[#665E61] hover:text-[#1E1B1C]'
-            }`}
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>Live Camera</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCameraError(null);
-              setHdRenderedUrl((prev) => {
-                if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
-                return null;
-              });
-              setInputMode('upload');
-            }}
-            className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              inputMode === 'upload'
-                ? 'bg-[#D16B8A] text-white'
-                : 'text-[#665E61] hover:text-[#1E1B1C]'
-            }`}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload Photo</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleLoadDemoPortrait}
-            className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              inputMode === 'demo'
-                ? 'bg-[#D16B8A] text-white'
-                : 'text-[#665E61] hover:text-[#1E1B1C]'
-            }`}
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>Studio Demo Portrait</span>
-          </button>
+        {/* Input Mode Switcher + Flip Camera */}
+        <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 self-start md:self-auto w-full md:w-auto overflow-x-auto no-scrollbar">
+          <div className="inline-flex items-center p-1 bg-white/85 backdrop-blur-md rounded-full border border-[#1E1B1C]/10 shadow-xs overflow-x-auto no-scrollbar max-w-full">
+            <button
+              type="button"
+              onClick={() => {
+                setCameraError(null);
+                if (inputMode === 'camera') {
+                  startCamera(true, facingMode);
+                } else {
+                  setInputMode('camera');
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                inputMode === 'camera'
+                  ? 'bg-[#D16B8A] text-white'
+                  : 'text-[#665E61] hover:text-[#1E1B1C]'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>Live Camera</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCameraError(null);
+                setHdRenderedUrl((prev) => {
+                  if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+                  return null;
+                });
+                setInputMode('upload');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                inputMode === 'upload'
+                  ? 'bg-[#D16B8A] text-white'
+                  : 'text-[#665E61] hover:text-[#1E1B1C]'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Photo</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLoadDemoPortrait}
+              className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                inputMode === 'demo'
+                  ? 'bg-[#D16B8A] text-white'
+                  : 'text-[#665E61] hover:text-[#1E1B1C]'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>Demo</span>
+            </button>
+          </div>
+
+          {inputMode === 'camera' && (
+            <button
+              type="button"
+              onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+              title={facingMode === 'user' ? 'Switch to rear camera' : 'Switch to front selfie camera'}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/85 hover:bg-white border border-[#1E1B1C]/10 text-xs font-semibold text-[#1E1B1C] shadow-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              <SwitchCamera className="w-3.5 h-3.5 text-[#D16B8A]" />
+              <span>Flip</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Main Two-Column Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-9 items-start">
-        {/* LEFT PANEL: Full-Bleed AR Mirror / Demo + Swipeable Looks + Intensity + Capture */}
-        <section className="lg:col-span-7 bg-white rounded-3xl p-4 sm:p-7 border border-[#1E1B1C]/8 shadow-[0_18px_50px_rgba(30,27,28,0.05)]">
+      {/* Main Responsive Workspace: Pinned 54dvh Mobile Mirror + Reachable Preset Bar + Dossier/Stylist */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6 lg:gap-7 items-start">
+        {/* BLOCK A: AR Mirror Card */}
+        <section className="lg:col-start-1 lg:col-span-7 bg-white/95 md:bg-white/85 backdrop-blur-xl rounded-3xl p-2.5 sm:p-6 border border-[#181517]/8 shadow-[0_18px_50px_rgba(24,21,23,0.06)]">
           {/* Status & Snapshot Header */}
-          <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex items-center justify-between gap-2 mb-2 sm:mb-3">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold text-[#1E1B1C] truncate">
+              <span className="text-xs font-semibold text-[#181517] truncate">
                 Look:{' '}
-                <span className="text-[#D16B8A]">
+                <span className="text-[#BE2E5B]">
                   {activeCustomLook ? `Custom AI · ${activeCustomLook.name}` : activeLook.name}
                 </span>
               </span>
               {activeCustomLook && (
                 <button
                   type="button"
-                  onClick={() => setActiveCustomLook(null)}
-                  className="text-[10px] font-semibold text-[#665E61] hover:text-[#1E1B1C] underline shrink-0"
+                  onClick={() => onSelectCustomLook(null)}
+                  className="text-[10px] font-semibold text-[#665E61] hover:text-[#181517] underline shrink-0"
                 >
                   Reset
                 </button>
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {inputMode === 'camera' && cameraReady && (
+                <span className="hidden sm:inline-block text-[10px] font-medium text-[#665E61] bg-[#FAF7F5] px-2.5 py-1 rounded-full border border-[#181517]/8">
+                  {lightingLabel}
+                </span>
+              )}
               <span className="text-[11px] text-[#665E61]">
                 {inputMode === 'camera'
                   ? landmarkerLoading
-                    ? 'Loading face mesh...'
+                    ? 'Loading mesh...'
                     : faceDetected
                     ? '478-Point Lock'
                     : landmarkerReady
                     ? 'Center face'
                     : 'Mirror ready'
                   : hdRenderedUrl
-                  ? 'Server HD Render'
+                  ? 'Server HD'
                   : activeStaticLandmarks
-                  ? 'Features Mapped'
+                  ? 'Mapped'
                   : activeStaticUrl
                   ? 'Mapping...'
                   : 'Ready'}
@@ -832,15 +1096,16 @@ export function StudioView({
               <button
                 type="button"
                 onClick={handleSaveLookSnapshot}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FAF7F8] hover:bg-[#F8EBEF] text-[#1E1B1C] border border-[#1E1B1C]/10 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-[#FAF7F5] hover:bg-[#F8EBEF] text-[#181517] border border-[#181517]/10 text-[11px] font-semibold transition-colors whitespace-nowrap"
               >
-                <Download className="w-3 h-3 text-[#D16B8A]" />
-                <span>Save Look Snapshot</span>
+                <Download className="w-3 h-3 text-[#BE2E5B]" />
+                <span className="hidden sm:inline">Save Look Snapshot</span>
+                <span className="sm:hidden">Save</span>
               </button>
             </div>
           </div>
 
-          {/* MIRROR VIEWPORT (aspect-[3/4] on Mobile, aspect-[4/3] on Desktop) */}
+          {/* MIRROR VIEWPORT */}
           <div
             ref={viewportRef}
             onPointerDown={(e) => {
@@ -859,13 +1124,17 @@ export function StudioView({
                 e.currentTarget.releasePointerCapture(e.pointerId);
               }
             }}
-            className={`relative w-full aspect-[3/4] md:aspect-[4/3] rounded-2xl overflow-hidden select-none flex items-center justify-center ${
+            className={`relative w-full ${
+              cameraError && inputMode === 'camera'
+                ? 'min-h-[300px] md:min-h-0 md:aspect-[4/3]'
+                : 'h-[54dvh] min-h-[260px] md:h-auto md:max-h-none md:aspect-[4/3]'
+            } rounded-2xl overflow-hidden select-none flex items-center justify-center ${
               inputMode === 'camera'
-                ? 'bg-[#1E1B1C] border border-[#1E1B1C]/10'
+                ? 'bg-[#181517] border border-[#181517]/10'
                 : inputMode === 'demo'
-                ? 'bg-[#F4F3EF]'
+                ? 'bg-[#F4F2F0]'
                 : uploadedPreviewUrl
-                ? 'bg-[#F4F3EF]'
+                ? 'bg-[#F4F2F0]'
                 : 'bg-white'
             } ${splitEnabled && !hdRenderedUrl ? 'cursor-ew-resize touch-none' : ''}`}
           >
@@ -873,13 +1142,21 @@ export function StudioView({
               <>
                 <video
                   ref={videoRef}
+                  autoPlay
                   playsInline
                   muted
-                  className="absolute inset-0 w-full h-full object-cover -scale-x-100"
+                  {...({ 'webkit-playsinline': 'true' } as Record<string, string>)}
+                  style={{
+                    transform: facingMode === 'user' ? 'scaleX(-1)' : undefined,
+                  }}
+                  className="w-full h-full object-cover block pointer-events-none"
                 />
                 <canvas
                   ref={arCanvasRef}
-                  className="absolute inset-0 w-full h-full object-cover -scale-x-100 pointer-events-none"
+                  style={{
+                    transform: facingMode === 'user' ? 'scaleX(-1)' : undefined,
+                  }}
+                  className="absolute inset-0 w-full h-full block pointer-events-none"
                 />
 
                 {!cameraReady && !cameraError && (
@@ -890,24 +1167,35 @@ export function StudioView({
                 )}
 
                 {cameraError && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#FAF7F8] text-[#1E1B1C] p-6 sm:p-10 text-center z-10">
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#FAF7F8] text-[#1E1B1C] p-5 sm:p-10 text-center z-10">
                     <div className="max-w-md w-full">
-                      <div className="w-12 h-12 rounded-full bg-[#F8EBEF] flex items-center justify-center mx-auto mb-3.5">
+                      <div className="w-11 h-11 rounded-full bg-[#F8EBEF] flex items-center justify-center mx-auto mb-3">
                         <Camera className="w-5 h-5 text-[#D16B8A]" />
                       </div>
-                      <h3 className="font-serif-editorial font-semibold text-xl text-[#1E1B1C] mb-1.5">
-                        Camera Access Needed
+                      <h3 className="font-serif-editorial font-semibold text-lg sm:text-xl text-[#1E1B1C] mb-1.5">
+                        Camera Access Unavailable
                       </h3>
-                      <p className="text-xs text-[#665E61] leading-relaxed mb-6">
+                      <p className="text-xs font-medium text-[#BC5877] bg-[#F8EBEF] rounded-xl px-3.5 py-2 mb-3 leading-relaxed">
+                        Open in Safari for Live AR Camera (in-app browsers block camera access)
+                      </p>
+                      <p className="text-[11px] text-[#665E61] leading-relaxed mb-4">
                         {cameraError}
                       </p>
-                      <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-2.5">
+                      <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-2">
                         <button
                           type="button"
-                          onClick={() => startCamera(true)}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[#D16B8A] hover:bg-[#BC5877] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#BE2E5B] hover:bg-[#A4244C] text-white text-xs font-semibold transition-colors shadow-xs whitespace-nowrap"
                         >
-                          <Camera className="w-3.5 h-3.5" />
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload Selfie Photo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startCamera(true, facingMode)}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-white border border-[#1E1B1C]/15 hover:border-[#D16B8A] text-[#1E1B1C] text-xs font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-[#D16B8A]" />
                           <span>Allow Camera Access</span>
                         </button>
                         <button
@@ -918,14 +1206,6 @@ export function StudioView({
                           <ImageIcon className="w-3.5 h-3.5" />
                           <span>Try Studio Demo AI</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-white border border-[#1E1B1C]/15 hover:border-[#D16B8A] text-[#1E1B1C] text-xs font-semibold transition-colors whitespace-nowrap"
-                        >
-                          <Upload className="w-3.5 h-3.5 text-[#D16B8A]" />
-                          <span>Upload Photo</span>
-                        </button>
                       </div>
                     </div>
                   </div>
@@ -934,38 +1214,30 @@ export function StudioView({
             )}
 
             {inputMode === 'demo' && (
-              <div className="w-full h-full flex items-center justify-center p-3 sm:p-5 bg-[#F4F3EF]">
+              <div className="w-full h-full flex items-center justify-center bg-[#F4F2F0]">
                 <div
                   ref={splitTargetRef}
-                  className="relative h-full w-auto max-w-full aspect-[3/4] mx-auto"
+                  className="relative h-full w-auto max-w-full aspect-[3/4] mx-auto overflow-hidden"
                 >
-                  <div className="relative w-full h-full [mask-image:linear-gradient(to_right,transparent,black_7%,black_93%,transparent)]">
-                    <img
-                      ref={uploadedImgRef}
-                      src={hdRenderedUrl || selectedSkinTone.imageUrl}
-                      crossOrigin="anonymous"
-                      alt="Studio head-to-shoulders demo portrait"
-                      referrerPolicy="no-referrer"
-                      onLoad={(e) => {
-                        if (!hdRenderedUrl) {
-                          detectStaticImageLandmarks(e.currentTarget, 'demo', selectedSkinTone.imageUrl);
-                        }
-                      }}
-                      className="w-full h-full object-contain object-center"
+                  <img
+                    ref={uploadedImgRef}
+                    src={hdRenderedUrl || selectedSkinTone.imageUrl}
+                    crossOrigin="anonymous"
+                    alt={`${selectedSkinTone.label} studio head-to-shoulders demo portrait`}
+                    referrerPolicy="no-referrer"
+                    onLoad={(e) => {
+                      if (!hdRenderedUrl) {
+                        detectStaticImageLandmarks(e.currentTarget, 'demo', selectedSkinTone.imageUrl);
+                      }
+                    }}
+                    className="w-full h-full object-cover object-top"
+                  />
+                  {!hdRenderedUrl && (
+                    <canvas
+                      ref={photoCanvasRef}
+                      className="absolute inset-0 w-full h-full object-cover object-top pointer-events-none"
                     />
-                    {!hdRenderedUrl && (
-                      <canvas
-                        ref={demoSkinCanvasRef}
-                        className="absolute inset-0 w-full h-full object-contain object-center pointer-events-none"
-                      />
-                    )}
-                    {!hdRenderedUrl && (
-                      <canvas
-                        ref={photoCanvasRef}
-                        className="absolute inset-0 w-full h-full object-contain object-center pointer-events-none"
-                      />
-                    )}
-                  </div>
+                  )}
                   {splitEnabled && !hdRenderedUrl && (
                     <div
                       style={{ left: `${splitPercent}%` }}
@@ -1073,16 +1345,19 @@ export function StudioView({
                   <span className="absolute top-3 -left-16 bg-[#1E1B1C]/85 text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
                     Before
                   </span>
-                  <span className="absolute top-3 left-2.5 bg-[#D16B8A] text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
+                  <span className="absolute top-3 left-2.5 bg-[#BE2E5B] text-white text-[10px] font-semibold px-2.5 py-1 rounded-full">
                     After
                   </span>
                 </div>
               )}
           </div>
+        </section>
 
+        {/* BLOCK B: Horizontal Preset Bar, Collapsible Controls Accordion & Capture Action */}
+        <section className="lg:col-start-1 lg:col-span-7 bg-white/85 backdrop-blur-xl rounded-3xl p-3 sm:p-6 border border-[#181517]/8 shadow-[0_14px_38px_rgba(24,21,23,0.05)]">
           {/* Demo Model Skin Tone 4-Swatch Selector (in Demo Mode) */}
           {inputMode === 'demo' && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-[#FAF7F8] border border-[#1E1B1C]/6">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-[#FAF7F5] border border-[#181517]/6">
               <span className="text-xs font-semibold text-[#1E1B1C]">
                 Demo Skin Tone: <span className="text-[#D16B8A]">{selectedSkinTone.label}</span>
               </span>
@@ -1109,34 +1384,9 @@ export function StudioView({
             </div>
           )}
 
-          {/* Category Filter Underline Bar + Swipeable 12-Look Selector Directly Below Mirror */}
-          <div className="mt-4">
-            <div className="flex items-center gap-5 overflow-x-auto no-scrollbar border-b border-[#1E1B1C]/10 mb-3">
-              {LOOK_CATEGORIES.map((cat) => {
-                const isCatActive = cat.id === activeCategory;
-                const count =
-                  cat.id === 'all'
-                    ? MAKEUP_LOOKS.length
-                    : MAKEUP_LOOKS.filter((l) => l.category === cat.id).length;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setActiveCategory(cat.id)}
-                    className={`pb-2.5 -mb-px border-b-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                      isCatActive
-                        ? 'border-[#D16B8A] text-[#1E1B1C]'
-                        : 'border-transparent text-[#665E61] hover:text-[#1E1B1C]'
-                    }`}
-                  >
-                    <span>{cat.label}</span>
-                    <span className="text-[11px] font-normal text-[#665E61]/75">· {count}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-nowrap md:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1 snap-x">
+          {/* Swipeable 12-Look Preset Pill Bar Directly Below Mirror (One-Handed Mobile Access) */}
+          <div className="flex flex-col">
+            <div className="order-1 md:order-2 flex flex-nowrap md:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1 snap-x mb-2.5 md:mb-0">
               {filteredLooks.map((look) => {
                 const isSelected = !activeCustomLook && look.key === selectedLookKey;
                 return (
@@ -1144,7 +1394,7 @@ export function StudioView({
                     key={look.key}
                     type="button"
                     onClick={() => {
-                      setActiveCustomLook(null);
+                      onSelectCustomLook(null);
                       onSelectLook(look.key);
                       if (hdRenderedUrl) {
                         setHdRenderedUrl((prev) => {
@@ -1164,50 +1414,159 @@ export function StudioView({
                 );
               })}
             </div>
+
+            <div className="order-2 md:order-1 flex items-center gap-5 overflow-x-auto no-scrollbar border-b border-[#1E1B1C]/10 md:mb-3">
+              {LOOK_CATEGORIES.map((cat) => {
+                const isCatActive = cat.id === activeCategory;
+                const count =
+                  cat.id === 'all'
+                    ? MAKEUP_LOOKS.length
+                    : MAKEUP_LOOKS.filter((l) => l.category === cat.id).length;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setActiveCategory(cat.id)}
+                    className={`pb-2 -mb-px border-b-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                      isCatActive
+                        ? 'border-[#D16B8A] text-[#1E1B1C]'
+                        : 'border-transparent text-[#665E61] hover:text-[#1E1B1C]'
+                    }`}
+                  >
+                    <span>{cat.label}</span>
+                    <span className="text-[11px] font-normal text-[#665E61]/75">· {count}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Intensity Slider & Drag Before/After Toggle */}
-          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-[#FAF7F8]">
-            <div>
-              <div className="flex items-center justify-between text-xs font-semibold text-[#1E1B1C] mb-2">
-                <span>Intensity</span>
-                <span className="font-mono-tabular text-[#D16B8A]">{intensity}%</span>
+          {/* Collapsible Controls Accordion on Mobile (< 768px), Always Visible on Desktop (md+) */}
+          <div className="mt-3.5 md:mt-4 rounded-2xl bg-[#FAF7F5] border border-[#181517]/6 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setMobileControlsOpen((v) => !v)}
+              className="md:hidden w-full flex items-center justify-between px-4 py-3 text-left"
+            >
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#181517]">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#BE2E5B]" />
+                <span>Mirror Controls &amp; Zones</span>
+                <span className="font-mono-tabular text-[11px] font-normal text-[#665E61]">
+                  ({intensity}%{splitEnabled ? ' · Split' : ''})
+                </span>
+              </span>
+              {mobileControlsOpen ? (
+                <ChevronUp className="w-4 h-4 text-[#665E61]" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-[#665E61]" />
+              )}
+            </button>
+
+            <div className={`${mobileControlsOpen ? 'block' : 'hidden'} md:block p-4 pt-2 md:pt-4 space-y-3.5`}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <div className="flex items-center justify-between text-xs font-semibold text-[#1E1B1C] mb-2">
+                  <span>Intensity</span>
+                  <span className="font-mono-tabular text-[#D16B8A]">{intensity}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={100}
+                  value={intensity}
+                  onChange={(e) => setIntensity(Number(e.target.value))}
+                  aria-label="Makeup intensity"
+                  className="w-full lumiere-range"
+                />
               </div>
-              <input
-                type="range"
-                min={20}
-                max={100}
-                value={intensity}
-                onChange={(e) => setIntensity(Number(e.target.value))}
-                aria-label="Makeup intensity"
-                className="w-full lumiere-range"
-              />
+
+              <div>
+                <div className="flex items-center justify-between text-xs font-semibold text-[#1E1B1C] mb-2">
+                  <button
+                    type="button"
+                    onClick={() => setSplitEnabled((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E1B1C] hover:text-[#D16B8A]"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D16B8A]" />
+                    <span>Before / After Slider: {splitEnabled ? 'On' : 'Off'}</span>
+                  </button>
+                  {splitEnabled && (
+                    <span className="font-mono-tabular text-[#665E61]">{splitPercent}%</span>
+                  )}
+                </div>
+                <input
+                  type="range"
+                  min={8}
+                  max={92}
+                  value={splitPercent}
+                  disabled={!splitEnabled}
+                  onChange={(e) => setSplitPercent(Number(e.target.value))}
+                  aria-label="Before and after split position"
+                  className={`w-full lumiere-range ${!splitEnabled ? 'opacity-40 cursor-not-allowed' : ''}`}
+                />
+              </div>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between text-xs font-semibold text-[#1E1B1C] mb-2">
+            <div className="pt-2 border-t border-[#1E1B1C]/8">
+              <div className="flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => setSplitEnabled((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1E1B1C] hover:text-[#D16B8A]"
+                  onClick={() => setShowZoneControls((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#665E61] hover:text-[#1E1B1C]"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#D16B8A]" />
-                  <span>Before / After Slider: {splitEnabled ? 'On' : 'Off'}</span>
+                  {showZoneControls ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#D16B8A]" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#D16B8A]" />
+                  )}
+                  <span>Fine-Tune Zones (Base · Brows · Eyes · Blush · Lips)</span>
                 </button>
-                {splitEnabled && (
-                  <span className="font-mono-tabular text-[#665E61]">{splitPercent}%</span>
+                {showZoneControls && (
+                  <button
+                    type="button"
+                    onClick={() => setZoneOpacities(DEFAULT_ZONE_OPACITIES)}
+                    className="text-[11px] font-semibold text-[#D16B8A] hover:underline"
+                  >
+                    Reset
+                  </button>
                 )}
               </div>
-              <input
-                type="range"
-                min={8}
-                max={92}
-                value={splitPercent}
-                disabled={!splitEnabled}
-                onChange={(e) => setSplitPercent(Number(e.target.value))}
-                aria-label="Before and after split position"
-                className={`w-full lumiere-range ${!splitEnabled ? 'opacity-40 cursor-not-allowed' : ''}`}
-              />
+
+              {showZoneControls && (
+                <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  {(
+                    [
+                      ['base', 'Base'],
+                      ['brows', 'Brows'],
+                      ['eyes', 'Eyes & Lash'],
+                      ['blush', 'Blush & Glow'],
+                      ['lips', 'Lip Combo'],
+                    ] as const
+                  ).map(([zoneKey, zoneLabel]) => (
+                    <div key={zoneKey}>
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#1E1B1C] mb-1">
+                        <span>{zoneLabel}</span>
+                        <span className="font-mono-tabular text-[#D16B8A]">
+                          {Math.round(zoneOpacities[zoneKey] * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={Math.round(zoneOpacities[zoneKey] * 100)}
+                        onChange={(e) => {
+                          const val = Number(e.target.value) / 100;
+                          setZoneOpacities((prev) => ({ ...prev, [zoneKey]: val }));
+                        }}
+                        aria-label={`${zoneLabel} opacity`}
+                        className="w-full lumiere-range"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+              </div>
             </div>
           </div>
 
@@ -1269,8 +1628,8 @@ export function StudioView({
           )}
         </section>
 
-        {/* RIGHT PANEL: Clean Beauty Dossier + AI Personal Beauty Stylist */}
-        <section className="lg:col-span-5 flex flex-col gap-6">
+        {/* BLOCK C: Clean Beauty Dossier + AI Personal Beauty Stylist */}
+        <section className="lg:col-start-8 lg:col-span-5 lg:row-start-1 lg:row-span-2 flex flex-col gap-6">
           {/* Rose-Tinted Spinner */}
           {analyzing && (
             <div className="bg-white rounded-3xl p-8 border border-[#1E1B1C]/8 shadow-[0_14px_38px_rgba(30,27,28,0.04)] flex flex-col items-center text-center">
@@ -1461,7 +1820,7 @@ export function StudioView({
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveCustomLook(null);
+                        onSelectCustomLook(null);
                         onSelectLook(recommendedKey);
                       }}
                       className="inline-flex items-center gap-2 bg-[#D16B8A] hover:bg-[#BC5877] text-white text-xs font-semibold px-5 py-3 rounded-full transition-colors whitespace-nowrap shrink-0"
@@ -1472,7 +1831,7 @@ export function StudioView({
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveCustomLook(null);
+                        onSelectCustomLook(null);
                         onSelectLook(recommendedKey);
                         onOpenVanityKit();
                       }}
@@ -1638,23 +1997,37 @@ export function StudioView({
                             />
                           ))}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (msg.recommendedLookKey) onSelectLook(msg.recommendedLookKey);
-                            setActiveCustomLook(msg.customLook!);
-                            if (hdRenderedUrl) {
-                              setHdRenderedUrl((prev) => {
-                                if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
-                                return null;
-                              });
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#1E1B1C] hover:bg-black/85 text-white text-[11px] font-semibold transition-colors"
-                        >
-                          <Sparkles className="w-3 h-3 text-[#F5B8CB]" />
-                          <span>✨ Try Custom AI Look on Face</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (msg.recommendedLookKey) onSelectLook(msg.recommendedLookKey);
+                              onSelectCustomLook(msg.customLook!);
+                              if (hdRenderedUrl) {
+                                setHdRenderedUrl((prev) => {
+                                  if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+                                  return null;
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#1E1B1C] hover:bg-black/85 text-white text-[11px] font-semibold transition-colors"
+                          >
+                            <Sparkles className="w-3 h-3 text-[#F5B8CB]" />
+                            <span>✨ Try Custom AI Look on Face</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (msg.recommendedLookKey) onSelectLook(msg.recommendedLookKey);
+                              onSelectCustomLook(msg.customLook!);
+                              onOpenVanityKit();
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white hover:bg-[#F8EBEF] border border-[#1E1B1C]/12 text-[#1E1B1C] text-[11px] font-semibold transition-colors"
+                          >
+                            <ShoppingBag className="w-3 h-3 text-[#D16B8A]" />
+                            <span>Shop 8-Step Kit →</span>
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       msg.role === 'assistant' &&
@@ -1662,7 +2035,7 @@ export function StudioView({
                         <button
                           type="button"
                           onClick={() => {
-                            setActiveCustomLook(null);
+                            onSelectCustomLook(null);
                             onSelectLook(msg.recommendedLookKey!);
                             if (hdRenderedUrl) {
                               setHdRenderedUrl((prev) => {

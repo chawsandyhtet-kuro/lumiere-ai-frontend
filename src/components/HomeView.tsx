@@ -1,379 +1,572 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowRight, Check, Copy, Sparkles } from 'lucide-react';
+import React from 'react';
+import { ArrowRight, ShoppingBag, Sparkles } from 'lucide-react';
+import { motion } from 'motion/react';
 import {
-  FROZEN_MODEL_IMAGE,
   getCalibratedToneProfile,
   getSkinToneById,
-  LOOK_CATEGORIES,
-  LookCategory,
   LookKey,
   MAKEUP_LOOKS,
-  MODEL_SKIN_TONES,
   ModelSkinToneId,
 } from '../data/looks';
-import { renderHdStudioLook } from '../services/lumiereApi';
 import { LookbookPortrait } from './LookbookPortrait';
 
 interface HomeViewProps {
   selectedLookKey: LookKey;
   onSelectLook: (key: LookKey) => void;
   selectedSkinToneId: ModelSkinToneId;
-  onSelectSkinTone: (id: ModelSkinToneId) => void;
   onEnterStudio: (lookKey?: LookKey) => void;
+  onOpenLookbook: () => void;
   onOpenVanityKit: () => void;
 }
+
+const HERO_PRESET_PILLS: Array<{
+  key: LookKey;
+  pillLabel: string;
+  floatingTag: string;
+  mobileTag: string;
+  kitEst: string;
+}> = [
+  {
+    key: 'douyin',
+    pillLabel: 'Douyin Siren',
+    floatingTag: 'Douyin Siren • 2-Tone Cherry Gloss',
+    mobileTag: 'Douyin Siren • Live AR',
+    kitEst: '8-Step Kit • Est. ฿890 Total',
+  },
+  {
+    key: 'thai_glam',
+    pillLabel: 'Thai Glam',
+    floatingTag: 'Thai Glam • Toasted Coral Lip',
+    mobileTag: 'Thai Glam • Live AR',
+    kitEst: '8-Step Kit • Est. ฿1,190 Total',
+  },
+  {
+    key: 'clean_girl',
+    pillLabel: 'Clean Girl',
+    floatingTag: 'Clean Girl • 2-Tone Nude Lip Oil',
+    mobileTag: 'Clean Girl • Live AR',
+    kitEst: '8-Step Kit • Est. ฿890 Total',
+  },
+  {
+    key: 'cherry_cola',
+    pillLabel: 'Cherry Cola',
+    floatingTag: 'Cherry Cola • Oxblood Cherry Melt',
+    mobileTag: 'Cherry Cola • Live AR',
+    kitEst: '8-Step Kit • Est. ฿980 Total',
+  },
+  {
+    key: 'latte',
+    pillLabel: 'Espresso Latte',
+    floatingTag: 'Espresso Latte • Caramel Satin',
+    mobileTag: 'Espresso Latte • Live AR',
+    kitEst: '8-Step Kit • Est. ฿1,050 Total',
+  },
+  {
+    key: 'siren',
+    pillLabel: 'Dark Siren',
+    floatingTag: 'Dark Siren • Deep Plum Velvet',
+    mobileTag: 'Dark Siren • Live AR',
+    kitEst: '8-Step Kit • Est. ฿1,120 Total',
+  },
+];
+
+const MARQUEE_TEXT =
+  'LUMIÈRE. STUDIO • 468-POINT FACE MESH • 2-TONE GLOSSY LIP COMBOS • WISPY CLUSTER LASHES • CUSTOM AI STYLIST • THB VANITY KIT • ';
 
 export function HomeView({
   selectedLookKey,
   onSelectLook,
   selectedSkinToneId,
-  onSelectSkinTone,
   onEnterStudio,
+  onOpenLookbook,
   onOpenVanityKit,
 }: HomeViewProps) {
-  const [activeCategory, setActiveCategory] = useState<LookCategory>('all');
-  const [copiedHex, setCopiedHex] = useState<string | null>(null);
-  const [backendCache, setBackendCache] = useState<Record<string, string>>({});
-  const [loadingCacheKey, setLoadingCacheKey] = useState<string | null>(null);
-
-  const blobPromiseRef = useRef<Promise<Blob> | null>(null);
-  const inflightRef = useRef<Set<string>>(new Set());
-  const cacheUrlsRef = useRef<string[]>([]);
-
   const selectedLook = MAKEUP_LOOKS.find((l) => l.key === selectedLookKey) || MAKEUP_LOOKS[0];
+
+  const activeHeroMeta = HERO_PRESET_PILLS.find((p) => p.key === selectedLook.key) || {
+    key: selectedLook.key,
+    pillLabel: selectedLook.shortName,
+    floatingTag: `${selectedLook.shortName} • Calibrated Shade`,
+    mobileTag: `${selectedLook.shortName} • Live AR`,
+    kitEst: '8-Step Kit • Est. ฿890 Total',
+  };
+
   const selectedSkinTone = getSkinToneById(selectedSkinToneId);
-  const calibrated = getCalibratedToneProfile(selectedLook, selectedSkinTone.tier);
 
-  const filteredLooks =
-    activeCategory === 'all'
-      ? MAKEUP_LOOKS
-      : MAKEUP_LOOKS.filter((l) => l.category === activeCategory);
+  const FEATURED_PREVIEW_CARDS: Array<{
+    key: LookKey;
+    badge: string;
+    title: string;
+    note: string;
+  }> = [
+    {
+      key: 'douyin',
+      badge: '01 · Viral Cluster Lashes',
+      title: 'Douyin Siren',
+      note: 'Diffused under-eye blush, spiky wispy clusters, and a 2-tone cherry gloss melt.',
+    },
+    {
+      key: 'thai_glam',
+      badge: '02 · Bangkok Sunset Sculpt',
+      title: 'Thai Editorial Glam',
+      note: 'Sculpted terracotta cheeks, smoky bronze crease, and toasted coral lip combo.',
+    },
+    {
+      key: 'cherry_cola',
+      badge: '03 · 90s Glossy Vinyl',
+      title: 'Cherry Cola',
+      note: 'Feathered espresso lip liner melted into translucent oxblood cherry glass shine.',
+    },
+  ];
 
-  const getFrozenBlob = useCallback(() => {
-    if (!blobPromiseRef.current) {
-      blobPromiseRef.current = fetch(FROZEN_MODEL_IMAGE).then((res) => {
-        if (!res.ok) throw new Error('Failed to load base studio portrait');
-        return res.blob();
-      });
-    }
-    return blobPromiseRef.current;
-  }, []);
-
-  const cacheKey = `${selectedLook.backendLookKey}`;
-
-  useEffect(() => {
-    if (backendCache[cacheKey] || inflightRef.current.has(cacheKey)) return;
-
-    inflightRef.current.add(cacheKey);
-    setLoadingCacheKey(cacheKey);
-
-    getFrozenBlob()
-      .then((blob) => renderHdStudioLook(blob, selectedLook.key))
-      .then((pngUrl) => {
-        cacheUrlsRef.current.push(pngUrl);
-        setBackendCache((prev) => ({ ...prev, [cacheKey]: pngUrl }));
-      })
-      .catch(() => {
-        // Live 478-landmark calibrated mesh remains active
-      })
-      .finally(() => {
-        inflightRef.current.delete(cacheKey);
-        setLoadingCacheKey((curr) => (curr === cacheKey ? null : curr));
-      });
-  }, [cacheKey, selectedLook.key, backendCache, getFrozenBlob]);
-
-  useEffect(() => {
-    return () => {
-      cacheUrlsRef.current.forEach((url) => {
-        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-      });
-    };
-  }, []);
-
-  const handleCopyHex = async (hex: string) => {
-    try {
-      await navigator.clipboard.writeText(hex);
-    } catch {
-      // ignore clipboard permissions
-    }
-    setCopiedHex(hex);
-    setTimeout(() => setCopiedHex((curr) => (curr === hex ? null : curr)), 1600);
-  };
-
-  const scrollToLookbook = () => {
-    const el = document.getElementById('home-lookbook');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
-  const getCategoryCountLabel = (id: LookCategory): string => {
-    if (id === 'all') return `All · ${MAKEUP_LOOKS.length}`;
-    const count = MAKEUP_LOOKS.filter((l) => l.category === id).length;
-    const cat = LOOK_CATEGORIES.find((c) => c.id === id);
-    return `${cat?.label || id} · ${count}`;
-  };
+  const THREE_STUDIO_STEPS = [
+    {
+      index: '01',
+      label: '01 • Live AR Mirror',
+      title: 'Sub-mm Landmark Tracking',
+      description:
+        'Try live camera, selfie upload, or studio model with automatic lighting calibration and before/after split.',
+      cta: 'Open Studio →',
+      onClick: () => onEnterStudio(selectedLook.key),
+    },
+    {
+      index: '02',
+      label: '02 • 12-Shade Lookbook',
+      title: 'Calibrated Shades & AI Stylist',
+      description:
+        'Explore all 12 Douyin, Thai glam, and editorial looks across four skin depths or generate custom AI shades.',
+      cta: 'Explore Lookbook →',
+      onClick: onOpenLookbook,
+    },
+    {
+      index: '03',
+      label: '03 • 8-Step THB Kit',
+      title: 'Thai Retail Bag Concierge',
+      description:
+        'Match exact Konvy, Eveandboy, and Sephora Thailand picks while ticking off products you already own.',
+      cta: 'Build Vanity Kit →',
+      onClick: onOpenVanityKit,
+    },
+  ];
 
   return (
-    <div className="w-full bg-[#FAF7F8]">
-      {/* SECTION 1: FULL-VIEWPORT EDITORIAL HERO WITH 3-PILLAR ANCHOR */}
-      <section className="min-h-[calc(100vh-4rem)] flex flex-col justify-between items-center text-center px-6 pt-20 pb-10 border-b border-[#EADCE0]">
-        {/* Top Metadata Hairline Bar */}
-        <div className="w-full max-w-4xl mx-auto pt-2 pb-4 border-b border-[#EADCE0]/80 flex flex-wrap items-center justify-center sm:justify-between gap-2 text-[10px] sm:text-[11px] font-semibold tracking-[0.18em] uppercase text-[#665E61]">
-          <span className="text-[#D16B8A]">BANGKOK &bull; REAL-TIME COMPUTER VISION STUDIO</span>
-          <span>PRIVATE VIRTUAL VANITY &bull; 12 EDITORIAL LOOKS</span>
-        </div>
+    <div className="w-full relative overflow-hidden bg-[#FAF7F5]">
+      {/* SECTION 1: FULL-VIEWPORT EDITORIAL SPLIT HERO (100dvh) + PINNED BOTTOM MARQUEE */}
+      <section className="relative min-h-[calc(100dvh-48px)] md:min-h-[calc(100dvh-72px)] flex flex-col justify-between editorial-dot-grid overflow-hidden">
+        {/* Soft Rose-Berry & Warm Champagne Radial Ambient Glows */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(circle at 76% 42%, rgba(200, 62, 107, 0.10) 0%, rgba(230, 184, 156, 0.15) 36%, transparent 68%), radial-gradient(circle at 18% 72%, rgba(230, 184, 156, 0.12) 0%, transparent 52%)',
+          }}
+        />
 
-        {/* Center Hero Statement */}
-        <div className="flex-1 flex flex-col items-center justify-center max-w-3xl mx-auto py-8">
-          <h1 className="font-bubble metallic-rose-chrome text-6xl sm:text-7xl md:text-8xl leading-[1.2] pt-4 overflow-visible tracking-tight select-none mb-5">
-            LUMIÈRE
-          </h1>
-
-          <p className="text-sm sm:text-lg text-[#665E61] leading-relaxed max-w-2xl mx-auto mb-9">
-            Preview 12 trending aesthetics—from bronzed Thai glam and spiky Douyin cluster lashes to cherry-cola lip combos—across four skin tones before stepping into the live mirror.
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-3.5">
-            <button
-              type="button"
-              onClick={() => onEnterStudio(selectedLook.key)}
-              className="inline-flex items-center justify-center gap-2.5 bg-[#D16B8A] hover:bg-[#BC5877] text-white font-semibold text-xs sm:text-sm px-7 py-3.5 rounded-full transition-colors shadow-[0_12px_28px_rgba(209,107,138,0.28)] whitespace-nowrap shrink-0"
-            >
-              <span>Launch Live Studio</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={scrollToLookbook}
-              className="inline-flex items-center justify-center gap-2 bg-white hover:bg-[#F8EBEF] text-[#1E1B1C] border border-[#1E1B1C]/14 font-semibold text-xs sm:text-sm px-6 py-3.5 rounded-full transition-colors whitespace-nowrap shrink-0"
-            >
-              <span>Explore Lookbook</span>
-              <ArrowDown className="w-4 h-4 text-[#D16B8A]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenVanityKit}
-              className="inline-flex items-center justify-center gap-2 bg-white hover:bg-[#F8EBEF] text-[#1E1B1C] border border-[#1E1B1C]/10 font-semibold text-xs sm:text-sm px-5 py-3.5 rounded-full transition-colors whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#D16B8A]" />
-              <span>Build Vanity Kit</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Bottom 3-Pillar Capability Strip */}
-        <div className="w-full max-w-4xl mx-auto border-t border-[#EADCE0] pt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-8 text-center">
-          <div>
-            <p className="text-xs font-semibold text-[#1E1B1C] tracking-wide mb-0.5">
-              468-Point Face Mesh
-            </p>
-            <p className="text-[11px] text-[#665E61]">Sub-millimeter landmark tracking</p>
-          </div>
-          <div className="sm:border-x sm:border-[#EADCE0]/80 sm:px-4">
-            <p className="text-xs font-semibold text-[#1E1B1C] tracking-wide mb-0.5">
-              CIELAB Undertone Engine
-            </p>
-            <p className="text-[11px] text-[#665E61]">Adaptive pigment &amp; lighting calibration</p>
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-[#1E1B1C] tracking-wide mb-0.5">
-              12+ Editorial &amp; AI Looks
-            </p>
-            <p className="text-[11px] text-[#665E61]">Custom 2-tone lip combos &amp; wispy lashes</p>
-          </div>
-        </div>
-      </section>
-
-      {/* SECTION 2: SPACIOUS INTERACTIVE 12-LOOK LOOKBOOK */}
-      <section id="home-lookbook" className="max-w-6xl mx-auto px-4 sm:px-6 py-16">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {/* LEFT COLUMN: Single Frozen Model Portrait + 4-Swatch Skin Tone Selector */}
-          <div className="lg:col-span-5 flex flex-col items-center">
-            <div className="w-full max-w-sm lg:max-w-none mx-auto">
-              <LookbookPortrait
-                look={selectedLook}
-                skinToneId={selectedSkinToneId}
-                backendRenderedUrl={selectedSkinToneId === 'light_medium_warm' ? backendCache[cacheKey] : undefined}
-                isFetchingBackend={selectedSkinToneId === 'light_medium_warm' && loadingCacheKey === cacheKey}
-              />
-
-              {/* 4-Swatch Model Skin Tone Bar */}
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 rounded-2xl bg-white border border-[#1E1B1C]/8 shadow-xs">
-                <div>
-                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#665E61]">
-                    Model Skin Tone
-                  </span>
-                  <span className="text-xs font-semibold text-[#1E1B1C]">
-                    {selectedSkinTone.label}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  {MODEL_SKIN_TONES.map((tone) => {
-                    const isSelected = tone.id === selectedSkinToneId;
-                    return (
-                      <button
-                        key={tone.id}
-                        type="button"
-                        onClick={() => onSelectSkinTone(tone.id)}
-                        title={tone.label}
-                        aria-label={`Select ${tone.label} skin tone`}
-                        aria-pressed={isSelected}
-                        className={`w-7 h-7 rounded-full border-2 transition-transform ${
-                          isSelected
-                            ? 'border-[#D16B8A] scale-110 ring-2 ring-[#D16B8A]/30'
-                            : 'border-white shadow-xs hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: tone.swatchHex }}
-                      />
-                    );
-                  })}
-                </div>
+        {/* Hero Main Content Area */}
+        <div className="relative z-10 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-4 pb-5 md:py-8 flex-1 flex flex-col justify-center">
+          {/* MOBILE HERO (< 768px): Centered 220px Arched Vanity Mirror ABOVE Centered Headline + 1+2 CTA Grid */}
+          <div className="md:hidden flex flex-col items-center text-center">
+            <div className="relative w-[220px] mb-4">
+              <div className="p-1.5 rounded-t-full rounded-b-[2rem] bg-white/80 border border-[#181517]/10 shadow-[0_18px_45px_rgba(24,21,23,0.1)]">
+                <LookbookPortrait
+                  look={selectedLook}
+                  skinToneId={selectedSkinToneId}
+                  hideControls
+                  mirrorFrame
+                />
+              </div>
+              <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/92 backdrop-blur-md border border-[#181517]/8 shadow-xs text-[11px] font-semibold text-[#181517] whitespace-nowrap">
+                <span>{activeHeroMeta.mobileTag}</span>
               </div>
             </div>
-          </div>
 
-          {/* RIGHT COLUMN: Minimalist Underline Filter Bar + Soft Blush Lookbook Tray */}
-          <div className="lg:col-span-7 flex flex-col">
-            {/* Minimalist Flat Underline Filter Tabs (Distinct from Look Pills Below) */}
-            <div
-              role="tablist"
-              aria-label="Makeup look categories"
-              className="flex items-center gap-5 sm:gap-7 border-b border-[#EADCE0] overflow-x-auto no-scrollbar mb-5"
-            >
-              {LOOK_CATEGORIES.map((cat) => {
-                const isActive = cat.id === activeCategory;
+            {/* Quick Interactive Look Pills on Mobile Hero */}
+            <div className="w-full flex items-center justify-start sm:justify-center gap-1.5 overflow-x-auto no-scrollbar pb-2 mb-3">
+              {HERO_PRESET_PILLS.map((preset) => {
+                const isSelected = selectedLook.key === preset.key;
                 return (
                   <button
-                    key={cat.id}
+                    key={preset.key}
                     type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => setActiveCategory(cat.id)}
-                    className={`pb-3 -mb-px text-xs sm:text-sm transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                      isActive
-                        ? 'border-[#D16B8A] text-[#1E1B1C] font-semibold'
-                        : 'border-transparent text-[#665E61] hover:text-[#1E1B1C] font-medium'
+                    onClick={() => onSelectLook(preset.key)}
+                    className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'bg-[#181517] text-white'
+                        : 'bg-white/85 text-[#665E61] border border-[#181517]/10'
                     }`}
                   >
-                    {getCategoryCountLabel(cat.id)}
+                    {preset.pillLabel}
                   </button>
                 );
               })}
             </div>
 
-            {/* Soft Blush Lookbook Tray */}
-            <div className="bg-[#F8EBEF] rounded-3xl border border-[#D16B8A]/22 p-5 sm:p-8 shadow-[0_18px_48px_rgba(209,107,138,0.08)]">
-              {/* 12 Look Pills (Swipeable on Mobile, Crisp Wrap on Desktop) */}
-              <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-2 sm:pb-0 mb-6 snap-x">
-                {filteredLooks.map((item) => {
-                  const isActive = item.key === selectedLook.key;
+            <p className="text-[10px] font-semibold tracking-[0.14em] uppercase text-[#665E61] mb-2">
+              REAL-TIME AR BEAUTY • AI STYLIST • THB VANITY KIT
+            </p>
+
+            <h1
+              className="font-serif-editorial font-semibold text-3xl leading-[1.1] tracking-tight text-[#181517] mb-2.5 max-w-sm"
+              style={{ textWrap: 'balance' }}
+            >
+              Test Every Look, Zero Guesswork,{' '}
+              <span className="text-[#BE2E5B] italic">Exact Shades.</span>
+            </h1>
+
+            <p className="text-xs text-[#665E61] leading-relaxed max-w-xs mb-4">
+              Preview 12 trending Douyin, Thai glam, and glass-skin looks on live camera—or generate custom AI looks matched to real Thai beauty prices.
+            </p>
+
+            {/* Clean 1 + 2 Mobile CTA Grid */}
+            <div className="w-full max-w-sm space-y-2">
+              <button
+                type="button"
+                onClick={() => onEnterStudio(selectedLook.key)}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-full bg-[#BE2E5B] hover:bg-[#A4244C] text-white text-xs font-semibold px-5 py-3 shadow-[0_10px_24px_rgba(190,46,91,0.25)] transition-colors"
+              >
+                <span>Launch Live Studio</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenLookbook}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#181517]/12 text-[#181517] text-xs font-semibold px-4 py-2.5 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#BE2E5B]" />
+                  <span>Lookbook</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenVanityKit}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-full bg-white/90 border border-[#181517]/12 text-[#181517] text-xs font-semibold px-4 py-2.5 transition-colors"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5 text-[#BE2E5B]" />
+                  <span>Vanity Kit</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Compact 3-Stat Strip on Mobile */}
+            <div className="w-full max-w-sm grid grid-cols-3 gap-2 pt-4 mt-4 border-t border-[#181517]/10 text-left">
+              <div>
+                <span className="block text-[11px] font-bold text-[#181517]">468-Point Mesh</span>
+                <span className="block text-[10px] text-[#665E61]">Sub-mm tracking</span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold text-[#181517]">12+ AI Looks</span>
+                <span className="block text-[10px] text-[#665E61]">2-tone lips &amp; lashes</span>
+              </div>
+              <div>
+                <span className="block text-[11px] font-bold text-[#181517]">THB Kit</span>
+                <span className="block text-[10px] text-[#665E61]">Thai retail prices</span>
+              </div>
+            </div>
+          </div>
+
+          {/* DESKTOP SPLIT HERO (>= 768px) */}
+          <div className="hidden md:grid grid-cols-12 gap-8 lg:gap-12 items-center">
+            {/* LEFT COLUMN: Editorial Copy, 3-Button Row & 3-Stat Strip */}
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+              className="col-span-7 flex flex-col items-start text-left"
+            >
+              <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#665E61] mb-4">
+                REAL-TIME AR BEAUTY • AI STYLIST • THB VANITY KIT
+              </p>
+
+              <h1
+                className="font-serif-editorial font-semibold text-[#181517] tracking-tight leading-[1.06] mb-5 max-w-2xl"
+                style={{
+                  fontSize: 'clamp(2.55rem, 4.35vw, 4.05rem)',
+                  textWrap: 'balance',
+                }}
+              >
+                Test Every Look, Zero Guesswork,{' '}
+                <span className="text-[#BE2E5B] italic">Exact Shades.</span>
+              </h1>
+
+              <p className="text-base lg:text-[17px] text-[#5C5356] leading-relaxed max-w-xl mb-7">
+                Preview 12 trending Douyin, Thai glam, and glass-skin looks on live camera—or generate custom AI looks matched to real Thai beauty prices.
+              </p>
+
+              {/* Clean 3-Button Row */}
+              <div className="flex flex-wrap items-center gap-3 mb-9">
+                <motion.button
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.98 }}
+                  type="button"
+                  onClick={() => onEnterStudio(selectedLook.key)}
+                  className="inline-flex items-center justify-center gap-2 bg-[#BE2E5B] hover:bg-[#A4244C] text-white font-semibold text-xs lg:text-sm px-6 py-3.5 rounded-full transition-colors shadow-[0_14px_30px_rgba(190,46,91,0.28)] whitespace-nowrap shrink-0"
+                >
+                  <span>Launch Live Studio</span>
+                  <ArrowRight className="w-4 h-4" />
+                </motion.button>
+
+                <button
+                  type="button"
+                  onClick={onOpenLookbook}
+                  className="inline-flex items-center justify-center gap-1.5 bg-white/85 hover:bg-white text-[#181517] border border-[#181517]/12 font-semibold text-xs lg:text-sm px-5 py-3.5 rounded-full transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>Explore Lookbook</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onOpenVanityKit}
+                  className="inline-flex items-center justify-center gap-1.5 bg-white/60 hover:bg-white text-[#181517] border border-[#181517]/12 font-semibold text-xs lg:text-sm px-5 py-3.5 rounded-full transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>8-Step Vanity Kit</span>
+                </button>
+              </div>
+
+              {/* Bottom 3-Stat Strip */}
+              <div className="w-full max-w-xl grid grid-cols-3 gap-6 pt-5 border-t border-[#181517]/10">
+                <div>
+                  <span className="block text-sm font-bold text-[#181517] mb-0.5">
+                    468-Point Mesh
+                  </span>
+                  <span className="block text-xs text-[#665E61]">Sub-mm tracking</span>
+                </div>
+                <div>
+                  <span className="block text-sm font-bold text-[#181517] mb-0.5">
+                    12+ AI Looks
+                  </span>
+                  <span className="block text-xs text-[#665E61]">2-tone lips &amp; wispy lashes</span>
+                </div>
+                <div>
+                  <span className="block text-sm font-bold text-[#181517] mb-0.5">
+                    THB Kit
+                  </span>
+                  <span className="block text-xs text-[#665E61]">Real Thai retail prices</span>
+                </div>
+              </div>
+            </motion.div>
+
+            {/* RIGHT COLUMN: Framed Arched Vanity Mirror + Floating Frosted Pills + Live Preset Switcher */}
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.1, duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+              className="col-span-5 flex flex-col items-center"
+            >
+              <div className="relative w-full max-w-[330px] lg:max-w-[360px]">
+                {/* Top-Left Floating Frosted Beauty Pill */}
+                <div className="hidden lg:inline-flex items-center gap-2 absolute -left-8 top-10 z-20 px-3.5 py-2 rounded-full bg-white/88 backdrop-blur-xl border border-[#181517]/8 shadow-[0_12px_30px_rgba(24,21,23,0.08)] text-xs font-semibold text-[#181517] whitespace-nowrap">
+                  <span>{activeHeroMeta.floatingTag}</span>
+                </div>
+
+                {/* Arched Luxury Vanity Mirror Frame */}
+                <div className="p-2.5 rounded-t-full rounded-b-[2.85rem] bg-white/75 backdrop-blur-xl border border-[#181517]/10 shadow-[0_28px_72px_rgba(24,21,23,0.11)]">
+                  <LookbookPortrait
+                    look={selectedLook}
+                    skinToneId={selectedSkinToneId}
+                    hideControls
+                    mirrorFrame
+                  />
+                </div>
+
+                {/* Bottom-Right Floating Frosted Kit Pill */}
+                <button
+                  type="button"
+                  onClick={onOpenVanityKit}
+                  className="absolute -right-3 lg:-right-6 bottom-6 z-20 inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/92 hover:bg-white backdrop-blur-xl border border-[#181517]/10 shadow-[0_12px_30px_rgba(24,21,23,0.1)] text-xs font-semibold text-[#181517] transition-transform hover:-translate-y-0.5 whitespace-nowrap"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5 text-[#BE2E5B]" />
+                  <span className="font-mono-tabular">{activeHeroMeta.kitEst}</span>
+                </button>
+              </div>
+
+              {/* Interactive Live Preset Pills Below Arched Mirror */}
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 max-w-md">
+                {HERO_PRESET_PILLS.map((preset) => {
+                  const isSelected = selectedLook.key === preset.key;
                   return (
                     <button
-                      key={item.key}
+                      key={preset.key}
                       type="button"
-                      onClick={() => onSelectLook(item.key)}
-                      aria-pressed={isActive}
-                      className={`snap-start px-3.5 py-2 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                        isActive
-                          ? 'bg-[#D16B8A] text-white shadow-sm'
-                          : 'bg-white/90 text-[#665E61] border border-[#1E1B1C]/8 hover:bg-white hover:text-[#1E1B1C]'
+                      onClick={() => onSelectLook(preset.key)}
+                      aria-pressed={isSelected}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        isSelected
+                          ? 'bg-[#181517] text-white shadow-xs'
+                          : 'bg-white/85 text-[#665E61] border border-[#181517]/10 hover:text-[#181517] hover:bg-white'
                       }`}
                     >
-                      {item.shortName}
+                      {preset.pillLabel}
                     </button>
                   );
                 })}
               </div>
+            </motion.div>
+          </div>
+        </div>
 
-              {/* Active Look Editorial Details Card */}
-              <div className="bg-white rounded-3xl p-6 sm:p-7 border border-[#1E1B1C]/8 shadow-xs">
-                <div className="flex items-start justify-between gap-4 mb-3">
-                  <div>
-                    <p className="text-xs font-semibold text-[#D16B8A] mb-1">
-                      {selectedLook.subtitle}
-                    </p>
-                    <h2 className="font-serif-editorial font-semibold text-2xl sm:text-3xl text-[#1E1B1C]">
-                      {selectedLook.name}
-                    </h2>
-                  </div>
-                  {copiedHex && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#BC5877] shrink-0">
-                      <Check className="w-3.5 h-3.5" />
-                      Copied {copiedHex}
+        {/* PINNED BOTTOM EDGE DARK ESPRESSO-CHARCOAL MARQUEE */}
+        <div className="relative z-10 w-full bg-[#181517] text-[#FAF7F5] py-3 overflow-hidden border-t border-white/10">
+          <div className="animate-lumiere-marquee text-[11px] font-semibold tracking-[0.18em] uppercase whitespace-nowrap">
+            <span className="pr-2">{MARQUEE_TEXT}</span>
+            <span className="pr-2">{MARQUEE_TEXT}</span>
+            <span className="pr-2" aria-hidden="true">
+              {MARQUEE_TEXT}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* SECTION 2: FEATURED 3-LOOK LIVE PREVIEW STRIP */}
+      <section className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-7 sm:mb-9">
+          <div>
+            <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#BE2E5B] mb-1.5">
+              Curated Trending Edits · Calibrated for {selectedSkinTone.shortLabel}
+            </p>
+            <h2 className="font-serif-editorial font-semibold text-3xl sm:text-4xl text-[#181517] tracking-tight">
+              Three Signature Studio Looks
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenLookbook}
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#181517] hover:text-[#BE2E5B] transition-colors self-start sm:self-auto whitespace-nowrap"
+          >
+            <span>Explore All 12 Looks</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
+          {FEATURED_PREVIEW_CARDS.map((card) => {
+            const look = MAKEUP_LOOKS.find((l) => l.key === card.key) || MAKEUP_LOOKS[0];
+            const palette = getCalibratedToneProfile(look, selectedSkinTone.tier);
+            const isHeroActive = selectedLook.key === look.key;
+
+            const swatches: Array<[string, string]> = [
+              ['Blush', palette.blushColor],
+              ['Liner', palette.lipLinerColor],
+              ['Lip', palette.lipColor],
+              ['Lid', palette.eyeshadowCreaseColor],
+            ];
+
+            return (
+              <div
+                key={card.key}
+                className={`group rounded-3xl p-6 transition-all flex flex-col justify-between border ${
+                  isHeroActive
+                    ? 'bg-white border-[#BE2E5B]/35 shadow-[0_18px_42px_rgba(190,46,91,0.09)]'
+                    : 'bg-white/90 hover:bg-white border-[#181517]/8 shadow-[0_12px_32px_rgba(24,21,23,0.04)]'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span className="font-mono-tabular text-[10px] font-semibold uppercase tracking-[0.12em] text-[#BE2E5B]">
+                      {card.badge}
                     </span>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectLook(card.key);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className={`text-[11px] font-semibold px-2.5 py-1 rounded-full transition-colors ${
+                        isHeroActive
+                          ? 'bg-[#F8EBEF] text-[#BE2E5B]'
+                          : 'bg-[#FAF7F5] text-[#665E61] hover:text-[#181517]'
+                      }`}
+                    >
+                      {isHeroActive ? 'On Mirror' : 'Preview'}
+                    </button>
+                  </div>
+
+                  <h3 className="font-serif-editorial font-semibold text-2xl text-[#181517] mb-2">
+                    {card.title}
+                  </h3>
+
+                  <p className="text-xs text-[#665E61] leading-relaxed mb-5">
+                    {card.note}
+                  </p>
+
+                  {/* 4 Calibrated Pigment Swatches */}
+                  <div className="grid grid-cols-4 gap-2 mb-6 pt-4 border-t border-[#181517]/8">
+                    {swatches.map(([label, hex]) => (
+                      <div key={label} className="flex flex-col items-start">
+                        <span
+                          className="w-7 h-7 rounded-full border border-black/10 shadow-xs mb-1.5"
+                          style={{ backgroundColor: hex }}
+                          title={`${label}: ${hex}`}
+                        />
+                        <span className="text-[10px] font-semibold text-[#181517]">{label}</span>
+                        <span className="font-mono-tabular text-[9px] text-[#665E61]">{hex}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
-                <p className="text-sm text-[#665E61] leading-relaxed mb-5">
-                  {selectedLook.vibe}
-                </p>
-
-                {/* Skin-Calibrated 4 Clickable Shade Swatches + Lip Liner Preview */}
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#665E61]">
-                    Calibrated Palette · {selectedSkinTone.shortLabel}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-[#665E61]">
-                    <span>Lip Liner:</span>
-                    <span
-                      className="w-3.5 h-3.5 rounded-full border border-black/15 inline-block"
-                      style={{ backgroundColor: calibrated.lipLinerColor }}
-                    />
-                    <span className="font-mono-tabular">{calibrated.lipLinerColor}</span>
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-6">
-                  {(
-                    [
-                      ['Blush', calibrated.blushColor],
-                      ['Lip Melt', calibrated.lipColor],
-                      ['Highlight', calibrated.highlightTint],
-                      ['Contour', calibrated.contourColor],
-                    ] as const
-                  ).map(([label, hex]) => {
-                    const isCopied = copiedHex === hex;
-                    return (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => handleCopyHex(hex)}
-                        className="group flex flex-col items-start p-2.5 rounded-2xl bg-[#FAF7F8] hover:bg-[#F8EBEF] border border-[#1E1B1C]/6 transition-colors text-left"
-                      >
-                        <div className="w-full flex items-center justify-between mb-2">
-                          <span
-                            className="w-6 h-6 rounded-full border border-black/10"
-                            style={{ backgroundColor: hex }}
-                          />
-                          {isCopied ? (
-                            <Check className="w-3 h-3 text-[#BC5877]" />
-                          ) : (
-                            <Copy className="w-3 h-3 text-[#665E61]/50 group-hover:text-[#1E1B1C]" />
-                          )}
-                        </div>
-                        <span className="text-xs font-semibold text-[#1E1B1C]">{label}</span>
-                        <span className="font-mono-tabular text-[11px] text-[#665E61]">{hex}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="pt-4 border-t border-[#1E1B1C]/8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <p className="text-xs text-[#665E61]">{selectedLook.placementSummary}</p>
-                  <button
-                    type="button"
-                    onClick={() => onEnterStudio(selectedLook.key)}
-                    className="inline-flex items-center justify-center gap-2 bg-[#D16B8A] hover:bg-[#BC5877] text-white text-xs font-semibold px-5 py-3 rounded-full transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <span>Try This Look in Live Studio</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onEnterStudio(card.key)}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#181517] group-hover:bg-[#BE2E5B] text-white text-xs font-semibold px-5 py-3 transition-colors"
+                >
+                  <span>Try Look →</span>
+                </button>
               </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* SECTION 3: DEEP CHARCOAL (#181517) 3-STEP STUDIO BAND */}
+      <section className="relative w-full bg-[#181517] text-[#FAF7F5] py-14 sm:py-18 overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(circle at 82% 20%, rgba(190, 46, 91, 0.18) 0%, transparent 50%), radial-gradient(circle at 12% 85%, rgba(230, 184, 156, 0.10) 0%, transparent 45%)',
+          }}
+        />
+        <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8 sm:mb-10">
+            <div>
+              <p className="text-[11px] font-semibold tracking-[0.16em] uppercase text-[#F284A5] mb-2">
+                From Live Mirror To Vanity Bag
+              </p>
+              <h2 className="font-serif-editorial font-semibold text-3xl sm:text-4xl text-white tracking-tight">
+                Three Seamless Studio Steps
+              </h2>
             </div>
+            <p className="text-xs sm:text-sm text-[#C7BFC2] max-w-md leading-relaxed">
+              Calibrate undertones on your camera, explore all 12 curated aesthetics, and export a real Thai beauty shopping checklist in THB.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
+            {THREE_STUDIO_STEPS.map((item) => (
+              <button
+                key={item.index}
+                type="button"
+                onClick={item.onClick}
+                className="group text-left rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 hover:border-[#F284A5]/45 p-6 transition-all flex flex-col justify-between"
+              >
+                <div>
+                  <span className="font-mono-tabular text-[11px] font-bold tracking-wider uppercase text-[#F284A5] block mb-2.5">
+                    {item.label}
+                  </span>
+                  <h3 className="font-serif-editorial font-semibold text-2xl text-white mb-2">
+                    {item.title}
+                  </h3>
+                  <p className="text-xs text-[#C7BFC2] leading-relaxed mb-5">
+                    {item.description}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white group-hover:text-[#F284A5] transition-colors">
+                  <span>{item.cta}</span>
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       </section>

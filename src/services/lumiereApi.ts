@@ -297,6 +297,7 @@ export async function fetchVanityKit(payload: {
   store: BeautyStore;
   budgetTier: BudgetTier;
   ownedProducts: string;
+  customLookSummary?: string;
 }): Promise<VanityKitResponse> {
   const res = await fetch('/api/vanity-kit', {
     method: 'POST',
