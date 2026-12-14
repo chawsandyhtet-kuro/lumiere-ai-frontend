@@ -42,7 +42,11 @@ import {
 } from '../services/lumiereApi';
 import { renderMakeupOnCanvas, ZoneOpacities } from '../utils/arMakeupRenderer';
 import { DEMO_PORTRAIT_FALLBACK_LANDMARKS } from '../utils/demoFallbackLandmarks';
-import { createVideoFaceLandmarker, getSharedImageFaceLandmarker } from '../utils/faceLandmarker';
+import {
+  createVideoFaceLandmarker,
+  getSharedImageFaceLandmarker,
+  resetVideoFaceLandmarkerCache,
+} from '../utils/faceLandmarker';
 
 interface StudioViewProps {
   selectedLookKey: LookKey;
@@ -166,9 +170,7 @@ export function StudioView({
   const lightingBoostRef = useRef<number>(1.0);
   const faceDetectedRef = useRef<boolean>(false);
   const lastWebcamLandmarksRef = useRef<NormalizedLandmark[] | null>(null);
-  const lastWebcamDetectionAtRef = useRef<number>(0);
-  const cameraReadyAtRef = useRef<number>(0);
-  const cpuFallbackAttemptedRef = useRef<boolean>(false);
+  const lastDetectTimestampRef = useRef<number>(0);
   const manualCameraGestureRef = useRef<boolean>(false);
   const webcamDirtyRef = useRef<boolean>(false);
 
@@ -231,21 +233,15 @@ export function StudioView({
     detectedToneTierRef.current = classifySkinHexTier(analysis?.color_profile?.detected_skin_hex);
   }, [analysis?.color_profile?.detected_skin_hex]);
 
-  const ensureVideoLandmarker = useCallback(async (forceCpu = false) => {
-    if (videoLandmarkerRef.current && !forceCpu) return videoLandmarkerRef.current;
-    if (forceCpu && videoLandmarkerRef.current) {
-      try {
-        videoLandmarkerRef.current.close();
-      } catch {
-        // ignore close error
-      }
-      videoLandmarkerRef.current = null;
-    }
+  const ensureVideoLandmarker = useCallback(async () => {
+    if (videoLandmarkerRef.current) return videoLandmarkerRef.current;
     setLandmarkerLoading(true);
     try {
-      videoLandmarkerRef.current = await createVideoFaceLandmarker(forceCpu);
+      const lm = await createVideoFaceLandmarker();
+      videoLandmarkerRef.current = lm;
       setLandmarkerReady(true);
-      return videoLandmarkerRef.current;
+      webcamDirtyRef.current = true;
+      return lm;
     } finally {
       setLandmarkerLoading(false);
     }
@@ -263,6 +259,11 @@ export function StudioView({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    if (arCanvasRef.current) {
+      const ctx = arCanvasRef.current.getContext('2d');
+      ctx?.clearRect(0, 0, arCanvasRef.current.width, arCanvasRef.current.height);
+    }
+    lastWebcamLandmarksRef.current = null;
     faceDetectedRef.current = false;
     setCameraReady(false);
     setFaceDetected(false);
@@ -301,7 +302,6 @@ export function StudioView({
       setCameraError(null);
       stopCamera();
       lastVideoTimeRef.current = -1;
-      cameraReadyAtRef.current = 0;
 
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraError(
@@ -363,12 +363,11 @@ export function StudioView({
             });
           }
           await video.play();
-          cameraReadyAtRef.current = performance.now();
           setCameraReady(true);
         }
 
-        ensureVideoLandmarker(cpuFallbackAttemptedRef.current).catch(() => {
-          // Non-fatal if offline; mirror preview remains live with fallback landmarks
+        ensureVideoLandmarker().catch(() => {
+          // Non-fatal if offline; canvas remains transparent over live video
         });
 
         const renderFrame = () => {
@@ -432,45 +431,48 @@ export function StudioView({
           const landmarker = videoLandmarkerRef.current;
           let shouldRedrawOverlay = false;
 
-          if (landmarker && vid.readyState >= 2 && vid.videoWidth > 0 && vid.currentTime !== lastVideoTimeRef.current) {
+          if (
+            landmarker &&
+            vid.readyState >= 2 &&
+            vid.videoWidth > 0 &&
+            (vid.currentTime !== lastVideoTimeRef.current || now - lastDetectTimestampRef.current > 66)
+          ) {
             lastVideoTimeRef.current = vid.currentTime;
+            // Strictly monotonic millisecond timestamp prevents iOS Safari 1ms clock rounding from throwing timestamp mismatch errors
+            const detectTs = Math.max(lastDetectTimestampRef.current + 1, Math.round(now));
+            lastDetectTimestampRef.current = detectTs;
+
             try {
-              const result = landmarker.detectForVideo(vid, now);
-              const lm = result.faceLandmarks?.[0] || null;
-              if (lm && lm.length > 0) {
-                lastWebcamLandmarksRef.current = lm;
-                lastWebcamDetectionAtRef.current = now;
+              const results = landmarker.detectForVideo(vid, detectTs);
+              if (results.faceLandmarks && results.faceLandmarks.length > 0) {
+                lastWebcamLandmarksRef.current = results.faceLandmarks[0];
                 shouldRedrawOverlay = true;
                 if (!faceDetectedRef.current) {
                   faceDetectedRef.current = true;
                   setFaceDetected(true);
                 }
               } else {
-                // Keep previous landmarks smoothly in dim lighting so AR makeup never disappears
-                if (lastWebcamLandmarksRef.current) {
+                // No face detected: keep canvas completely transparent (no static center mask)
+                if (lastWebcamLandmarksRef.current !== null) {
+                  lastWebcamLandmarksRef.current = null;
                   shouldRedrawOverlay = true;
                 }
-                if (faceDetectedRef.current && now - lastWebcamDetectionAtRef.current > 1800) {
+                if (faceDetectedRef.current) {
                   faceDetectedRef.current = false;
                   setFaceDetected(false);
                 }
               }
             } catch {
-              // On iOS WebKit GPU delegate failure, swap once to CPU delegate automatically
-              if (!cpuFallbackAttemptedRef.current) {
-                cpuFallbackAttemptedRef.current = true;
-                ensureVideoLandmarker(true).catch(() => {
-                  // Fallback landmarks keep overlay active
-                });
+              if (lastWebcamLandmarksRef.current !== null) {
+                lastWebcamLandmarksRef.current = null;
+                shouldRedrawOverlay = true;
               }
-              shouldRedrawOverlay = true;
+              if (faceDetectedRef.current) {
+                faceDetectedRef.current = false;
+                setFaceDetected(false);
+              }
             }
-          } else if (
-            webcamDirtyRef.current ||
-            (!lastWebcamLandmarksRef.current &&
-              cameraReadyAtRef.current > 0 &&
-              now - cameraReadyAtRef.current > 900)
-          ) {
+          } else if (webcamDirtyRef.current) {
             shouldRedrawOverlay = true;
           }
 
@@ -479,11 +481,7 @@ export function StudioView({
             const dctx = displayCanvas.getContext('2d');
             if (dctx) {
               dctx.clearRect(0, 0, vw, vh);
-              const activeLm =
-                lastWebcamLandmarksRef.current ||
-                (cameraReadyAtRef.current > 0 && now - cameraReadyAtRef.current > 900
-                  ? DEMO_PORTRAIT_FALLBACK_LANDMARKS
-                  : null);
+              const activeLm = lastWebcamLandmarksRef.current;
               if (activeLm && activeLm.length > 0) {
                 dctx.save();
                 if (splitRef.current.enabled) {
@@ -527,26 +525,13 @@ export function StudioView({
         };
 
         rafRef.current = requestAnimationFrame(renderFrame);
-      } catch (err) {
-        if (
-          err instanceof DOMException &&
-          (err.name === 'NotAllowedError' ||
-            err.name === 'PermissionDeniedError' ||
-            err.name === 'NotReadableError')
-        ) {
-          setCameraError(
-            isInAppBrowser
-              ? "Live camera blocked by browser — tap 'Open in Safari' or use Upload Photo below"
-              : "Live camera blocked by browser — tap 'Open in Safari' or use Upload Photo below"
-          );
-        } else {
-          setCameraError(
-            "Live camera blocked by browser — tap 'Open in Safari' or use Upload Photo below"
-          );
-        }
+      } catch {
+        setCameraError(
+          "Live camera blocked by browser — tap 'Open in Safari' or use Upload Photo below"
+        );
       }
     },
-    [ensureVideoLandmarker, isInAppBrowser, stopCamera]
+    [ensureVideoLandmarker, stopCamera]
   );
 
   useEffect(() => {
@@ -566,18 +551,12 @@ export function StudioView({
     };
   }, [inputMode, facingMode, startCamera, stopCamera]);
 
-  // Recover iOS Safari video playback & canvas WebGL context after app backgrounding
+  // Recover iOS Safari video playback & canvas context after app backgrounding
   useEffect(() => {
     const canvas = arCanvasRef.current;
     const handleContextLost = (e: Event) => {
       e.preventDefault();
       webcamDirtyRef.current = true;
-      if (!cpuFallbackAttemptedRef.current) {
-        cpuFallbackAttemptedRef.current = true;
-        ensureVideoLandmarker(true).catch(() => {
-          // ignore
-        });
-      }
     };
     const handleContextRestored = () => {
       lastVideoTimeRef.current = -1;
@@ -605,7 +584,7 @@ export function StudioView({
       canvas?.removeEventListener('webglcontextrestored', handleContextRestored);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [inputMode, ensureVideoLandmarker]);
+  }, [inputMode]);
 
   // Keep demo portrait synchronized if user switches skin tone while in Demo mode
   useEffect(() => {
@@ -625,7 +604,13 @@ export function StudioView({
       if (capturedThumbUrl && capturedThumbUrl.startsWith('blob:')) {
         URL.revokeObjectURL(capturedThumbUrl);
       }
-      videoLandmarkerRef.current?.close();
+      try {
+        videoLandmarkerRef.current?.close();
+      } catch {
+        // ignore close error
+      }
+      videoLandmarkerRef.current = null;
+      resetVideoFaceLandmarkerCache();
     };
   }, []);
 
@@ -1181,9 +1166,7 @@ export function StudioView({
                     ? 'Loading mesh...'
                     : faceDetected
                     ? '478-Point Lock'
-                    : landmarkerReady
-                    ? 'Center face'
-                    : 'Mirror ready'
+                    : 'Align face in frame...'
                   : hdRenderedUrl
                   ? 'Server HD'
                   : activeStaticLandmarks
@@ -1255,6 +1238,12 @@ export function StudioView({
                     facingMode === 'user' ? '-scale-x-100' : ''
                   }`}
                 />
+
+                {cameraReady && !cameraError && !faceDetected && (
+                  <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#181517]/75 backdrop-blur-md text-white text-[11px] font-medium whitespace-nowrap">
+                    <span>Align face in frame...</span>
+                  </div>
+                )}
 
                 {!cameraReady && !cameraError && (
                   <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#1E1B1C] text-white p-6 text-center">
