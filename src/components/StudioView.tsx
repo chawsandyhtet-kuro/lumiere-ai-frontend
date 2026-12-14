@@ -169,7 +169,9 @@ export function StudioView({
   const lastLumaSampleAtRef = useRef<number>(0);
   const lightingBoostRef = useRef<number>(1.0);
   const faceDetectedRef = useRef<boolean>(false);
-  const lastWebcamLandmarksRef = useRef<NormalizedLandmark[] | null>(null);
+  const smoothedLandmarksRef = useRef<NormalizedLandmark[] | null>(null);
+  const lostFramesRef = useRef<number>(0);
+  const detectCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastDetectTimestampRef = useRef<number>(0);
   const manualCameraGestureRef = useRef<boolean>(false);
   const webcamDirtyRef = useRef<boolean>(false);
@@ -263,7 +265,8 @@ export function StudioView({
       const ctx = arCanvasRef.current.getContext('2d');
       ctx?.clearRect(0, 0, arCanvasRef.current.width, arCanvasRef.current.height);
     }
-    lastWebcamLandmarksRef.current = null;
+    smoothedLandmarksRef.current = null;
+    lostFramesRef.current = 0;
     faceDetectedRef.current = false;
     setCameraReady(false);
     setFaceDetected(false);
@@ -382,11 +385,15 @@ export function StudioView({
 
           const vw = vid.videoWidth;
           const vh = vid.videoHeight;
+          const rect = container.getBoundingClientRect();
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const cw = Math.max(240, Math.min(1280, Math.round(rect.width * dpr)));
+          const ch = Math.max(240, Math.min(1280, Math.round(rect.height * dpr)));
 
-          // Keep canvas internal resolution 1:1 with raw video dimensions so CSS object-cover aligns video and AR overlay pixel-for-pixel
-          if (displayCanvas.width !== vw || displayCanvas.height !== vh) {
-            displayCanvas.width = vw;
-            displayCanvas.height = vh;
+          // Size overlay canvas 1:1 to the container CSS box so portrait object-cover crop matches video exactly
+          if (displayCanvas.width !== cw || displayCanvas.height !== ch) {
+            displayCanvas.width = cw;
+            displayCanvas.height = ch;
             webcamDirtyRef.current = true;
           }
 
@@ -438,38 +445,76 @@ export function StudioView({
             (vid.currentTime !== lastVideoTimeRef.current || now - lastDetectTimestampRef.current > 66)
           ) {
             lastVideoTimeRef.current = vid.currentTime;
-            // Strictly monotonic millisecond timestamp prevents iOS Safari 1ms clock rounding from throwing timestamp mismatch errors
+            // Strictly monotonic millisecond timestamp prevents iOS Safari 1ms clock rounding errors
             const detectTs = Math.max(lastDetectTimestampRef.current + 1, Math.round(now));
             lastDetectTimestampRef.current = detectTs;
 
+            // Downscale detection frame to maxDimension=640px for fast mobile MediaPipe CPU inference
+            if (!detectCanvasRef.current) {
+              detectCanvasRef.current = document.createElement('canvas');
+            }
+            const detectCanvas = detectCanvasRef.current;
+            const maxDetectDim = 640;
+            const detectScale = Math.min(1, maxDetectDim / Math.max(vw, vh));
+            const detW = Math.max(1, Math.round(vw * detectScale));
+            const detH = Math.max(1, Math.round(vh * detectScale));
+            if (detectCanvas.width !== detW || detectCanvas.height !== detH) {
+              detectCanvas.width = detW;
+              detectCanvas.height = detH;
+            }
+            const detCtx = detectCanvas.getContext('2d');
+            if (detCtx) {
+              detCtx.drawImage(vid, 0, 0, detW, detH);
+            }
+
             try {
-              const results = landmarker.detectForVideo(vid, detectTs);
+              const results = landmarker.detectForVideo(detCtx ? detectCanvas : vid, detectTs);
               if (results.faceLandmarks && results.faceLandmarks.length > 0) {
-                lastWebcamLandmarksRef.current = results.faceLandmarks[0];
+                lostFramesRef.current = 0;
+                const raw = results.faceLandmarks[0];
+                const prev = smoothedLandmarksRef.current;
+                if (!prev || prev.length !== raw.length) {
+                  smoothedLandmarksRef.current = raw.map((p) => ({ ...p }));
+                } else {
+                  const alpha = 0.42;
+                  for (let i = 0; i < raw.length; i++) {
+                    prev[i].x += alpha * (raw[i].x - prev[i].x);
+                    prev[i].y += alpha * (raw[i].y - prev[i].y);
+                    prev[i].z += alpha * (raw[i].z - prev[i].z);
+                  }
+                }
                 shouldRedrawOverlay = true;
                 if (!faceDetectedRef.current) {
                   faceDetectedRef.current = true;
                   setFaceDetected(true);
                 }
               } else {
-                // No face detected: keep canvas completely transparent (no static center mask)
-                if (lastWebcamLandmarksRef.current !== null) {
-                  lastWebcamLandmarksRef.current = null;
+                lostFramesRef.current += 1;
+                if (lostFramesRef.current > 10) {
+                  // Face lost > 10 frames: reset smoothing and keep canvas transparent
+                  if (smoothedLandmarksRef.current !== null) {
+                    smoothedLandmarksRef.current = null;
+                    shouldRedrawOverlay = true;
+                  }
+                  if (faceDetectedRef.current) {
+                    faceDetectedRef.current = false;
+                    setFaceDetected(false);
+                  }
+                } else if (smoothedLandmarksRef.current) {
+                  shouldRedrawOverlay = true;
+                }
+              }
+            } catch {
+              lostFramesRef.current += 1;
+              if (lostFramesRef.current > 10) {
+                if (smoothedLandmarksRef.current !== null) {
+                  smoothedLandmarksRef.current = null;
                   shouldRedrawOverlay = true;
                 }
                 if (faceDetectedRef.current) {
                   faceDetectedRef.current = false;
                   setFaceDetected(false);
                 }
-              }
-            } catch {
-              if (lastWebcamLandmarksRef.current !== null) {
-                lastWebcamLandmarksRef.current = null;
-                shouldRedrawOverlay = true;
-              }
-              if (faceDetectedRef.current) {
-                faceDetectedRef.current = false;
-                setFaceDetected(false);
               }
             }
           } else if (webcamDirtyRef.current) {
@@ -480,35 +525,44 @@ export function StudioView({
             webcamDirtyRef.current = false;
             const dctx = displayCanvas.getContext('2d');
             if (dctx) {
-              dctx.clearRect(0, 0, vw, vh);
-              const activeLm = lastWebcamLandmarksRef.current;
+              dctx.clearRect(0, 0, cw, ch);
+              const activeLm = smoothedLandmarksRef.current;
               if (activeLm && activeLm.length > 0) {
+                // Exact CSS object-cover crop mapping from raw video [vw x vh] into container [cw x ch]
+                const coverScale = Math.max(cw / vw, ch / vh);
+                const dw = vw * coverScale;
+                const dh = vh * coverScale;
+                const dx = (cw - dw) * 0.5;
+                const dy = (ch - dh) * 0.5;
+
+                const mappedLandmarks = activeLm.map((p) => ({
+                  ...p,
+                  x: (p.x * dw + dx) / cw,
+                  y: (p.y * dh + dy) / ch,
+                }));
+
                 dctx.save();
                 if (splitRef.current.enabled) {
-                  const rect = container.getBoundingClientRect();
-                  const scale = Math.max(rect.width / vw, rect.height / vh);
-                  const visW = rect.width / Math.max(0.0001, scale);
-                  const visX = (vw - visW) * 0.5;
                   const frac = splitRef.current.percent / 100;
                   dctx.beginPath();
                   if (facingModeRef.current === 'user') {
-                    // Mirrored via CSS scaleX(-1): screen right ("After") maps to raw canvas [0 .. visX + (1 - frac) * visW]
-                    const rightBound = Math.max(0, Math.min(vw, visX + (1 - frac) * visW));
-                    dctx.rect(0, 0, rightBound, vh);
+                    // Mirrored via CSS -scale-x-100: screen right ("After") maps to raw canvas [0 .. (1 - frac) * cw]
+                    const rightBound = Math.max(0, Math.min(cw, (1 - frac) * cw));
+                    dctx.rect(0, 0, rightBound, ch);
                   } else {
-                    const leftBound = Math.max(0, Math.min(vw, visX + frac * visW));
-                    dctx.rect(leftBound, 0, Math.max(0, vw - leftBound), vh);
+                    const leftBound = Math.max(0, Math.min(cw, frac * cw));
+                    dctx.rect(leftBound, 0, Math.max(0, cw - leftBound), ch);
                   }
                   dctx.clip();
                 }
 
                 renderMakeupOnCanvas(
                   dctx,
-                  activeLm,
+                  mappedLandmarks,
                   activeLookRef.current,
                   intensityRef.current,
-                  vw,
-                  vh,
+                  cw,
+                  ch,
                   {
                     toneTier: detectedToneTierRef.current,
                     customLook: activeCustomLookRef.current,
@@ -837,21 +891,28 @@ export function StudioView({
 
       const vw = vid.videoWidth;
       const vh = vid.videoHeight;
+      const cw = overlay.width;
+      const ch = overlay.height;
       const out = document.createElement('canvas');
-      out.width = vw;
-      out.height = vh;
+      out.width = cw;
+      out.height = ch;
       const octx = out.getContext('2d');
       if (!octx) return;
 
       const mirrorX = facingModeRef.current === 'user';
+      const coverScale = Math.max(cw / vw, ch / vh);
+      const dw = vw * coverScale;
+      const dh = vh * coverScale;
+      const dx = (cw - dw) * 0.5;
+      const dy = (ch - dh) * 0.5;
 
       octx.save();
       if (mirrorX) {
-        octx.translate(vw, 0);
+        octx.translate(cw, 0);
         octx.scale(-1, 1);
       }
-      octx.drawImage(vid, 0, 0, vw, vh);
-      octx.drawImage(overlay, 0, 0, vw, vh);
+      octx.drawImage(vid, dx, dy, dw, dh);
+      octx.drawImage(overlay, 0, 0, cw, ch);
       octx.restore();
 
       downloadCanvasPng(out, `lumiere-${activeCustomLook ? 'custom-ai' : activeLook.key}-live.png`);
@@ -1234,7 +1295,7 @@ export function StudioView({
                 />
                 <canvas
                   ref={arCanvasRef}
-                  className={`absolute inset-0 z-20 w-full h-full object-cover block pointer-events-none ${
+                  className={`absolute inset-0 z-20 w-full h-full block pointer-events-none ${
                     facingMode === 'user' ? '-scale-x-100' : ''
                   }`}
                 />

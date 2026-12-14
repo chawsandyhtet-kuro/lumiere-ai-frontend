@@ -268,18 +268,23 @@ function drawTaperedCurvedFiber(
 function computeSeatedEyeRim(
   upperPts: Point[],
   lowerPts: Point[],
-  eyeWidth: number
+  eyeWidth: number,
+  rollAngle = 0
 ): Point[] {
   const upperMid = upperPts[Math.floor(upperPts.length / 2)] || upperPts[0];
   const lowerMid = lowerPts[Math.floor(lowerPts.length / 2)] || lowerPts[0];
-  const eyeHeight = Math.max(4, lowerMid.y - upperMid.y);
+  const eyeHeight = Math.max(4, Math.hypot(lowerMid.x - upperMid.x, lowerMid.y - upperMid.y));
   const centerSeat = clamp(eyeHeight * 0.11, eyeWidth * 0.016, eyeWidth * 0.032);
   const cornerSeat = Math.max(0.6, eyeWidth * 0.008);
+  // Downward normal relative to tilted eye line
+  const normX = -Math.sin(rollAngle);
+  const normY = Math.cos(rollAngle);
 
   return upperPts.map((p, idx) => {
     const t = upperPts.length > 1 ? idx / (upperPts.length - 1) : 0.5;
     const arch = Math.sin(Math.PI * t);
-    return { x: p.x, y: p.y + cornerSeat + arch * centerSeat };
+    const offset = cornerSeat + arch * centerSeat;
+    return { x: p.x + normX * offset, y: p.y + normY * offset };
   });
 }
 
@@ -289,6 +294,7 @@ function drawClusterLashes(
   lowerPts: Point[],
   side: 'left' | 'right',
   eyeWidth: number,
+  rollAngle: number,
   lashStyle: MakeupLook['render']['lashStyle'],
   lashIntensity: number,
   sideVisScale: number,
@@ -298,12 +304,19 @@ function drawClusterLashes(
 
   const isLeft = side === 'left';
   const outDirX = isLeft ? -1 : 1;
+  const cosR = Math.cos(rollAngle);
+  const sinR = Math.sin(rollAngle);
+  const rotVec = (dx: number, dy: number): Point => ({
+    x: dx * cosR - dy * sinR,
+    y: dx * sinR + dy * cosR,
+  });
 
   // Seat tightline & all lash roots directly onto the true upper eyelid margin touching the iris/sclera
-  const seatedUpperPts = computeSeatedEyeRim(upperPts, lowerPts, eyeWidth);
+  const seatedUpperPts = computeSeatedEyeRim(upperPts, lowerPts, eyeWidth, rollAngle);
+  const lowerOffset = Math.max(0.4, eyeWidth * 0.005);
   const seatedLowerPts = lowerPts.map((p) => ({
-    x: p.x,
-    y: p.y + Math.max(0.4, eyeWidth * 0.005),
+    x: p.x - sinR * lowerOffset,
+    y: p.y + cosR * lowerOffset,
   }));
 
   const samplePoint = (pts: Point[], t: number): Point => {
@@ -321,7 +334,6 @@ function drawClusterLashes(
   ctx.lineJoin = 'round';
 
   if (lashStyle === 'natural-wispy') {
-    // 1. NATURAL-WISPY (Clean Girl, First Frost): Ultra-fine feathery brown-black micro-lashes + thin tightline
     const thinAlpha = clamp(0.48 * (0.75 + 0.25 * lashIntensity) * alphaFade, 0.28, 0.56);
     const thinColor = hexToRgba('#1A1210', thinAlpha);
     const rootThick = clamp(eyeWidth * 0.018, 0.9, 2.2);
@@ -341,16 +353,17 @@ function drawClusterLashes(
     ];
     for (const w of wisps) {
       const p = samplePoint(seatedUpperPts, w.t);
-      const angle = Math.atan2(-1.0, outDirX * w.flare);
+      const angle = Math.atan2(-1.0, outDirX * w.flare) + rollAngle;
       const len = eyeWidth * w.lenMul * clamp(sideVisScale, 0.45, 1.1);
       const tipX = p.x + Math.cos(angle) * len;
       const tipY = p.y + Math.sin(angle) * len;
+      const ctrlOff = rotVec(outDirX * len * 0.12, len * 0.06);
       drawTaperedCurvedFiber(
         ctx,
         p.x,
         p.y,
-        (p.x + tipX) * 0.5 + outDirX * len * 0.12,
-        (p.y + tipY) * 0.5 + len * 0.06,
+        (p.x + tipX) * 0.5 + ctrlOff.x,
+        (p.y + tipY) * 0.5 + ctrlOff.y,
         tipX,
         tipY,
         clamp(eyeWidth * 0.01, 0.7, 1.3),
@@ -362,7 +375,7 @@ function drawClusterLashes(
     for (const lt of [0.64, 0.78, 0.9]) {
       const p = samplePoint(seatedLowerPts, lt);
       const len = eyeWidth * 0.055 * clamp(sideVisScale, 0.45, 1.1);
-      const angle = Math.atan2(1, outDirX * (0.45 + lt * 0.5));
+      const angle = Math.atan2(1, outDirX * (0.45 + lt * 0.5)) + rollAngle;
       drawTaperedCurvedFiber(
         ctx,
         p.x,
@@ -380,8 +393,6 @@ function drawClusterLashes(
   }
 
   if (lashStyle === 'douyin-manga') {
-    // 2. DOUYIN-MANGA (Douyin Editorial, Igari High-Flush, Sunlit Berry):
-    // 7 pinched A-shape triangular manga clusters tallest directly above the pupil + 4 lower spiky clusters
     const baseColor = hexToRgba('#09090B', clamp(0.9 * alphaFade, 0.5, 0.94));
     const rootThick = clamp(eyeWidth * 0.032, 1.8, 4.0);
     drawTaperedHairline(ctx, seatedUpperPts, rootThick * 0.6, rootThick, baseColor);
@@ -392,7 +403,6 @@ function drawClusterLashes(
     const spikeRootW = clamp(eyeWidth * 0.054, 2.8, 6.2);
     const spikeTipW = clamp(eyeWidth * 0.005, 0.35, 0.75);
 
-    // Tallest directly above the pupil (t = 0.42..0.54) to open the eye vertically
     const mangaClusters = [
       { t: 0.15, lenMul: 0.22, flare: 0.1 },
       { t: 0.28, lenMul: 0.33, flare: 0.16 },
@@ -405,29 +415,29 @@ function drawClusterLashes(
 
     for (const c of mangaClusters) {
       const p = samplePoint(seatedUpperPts, c.t);
-      const angle = Math.atan2(-1.0, outDirX * c.flare);
+      const angle = Math.atan2(-1.0, outDirX * c.flare) + rollAngle;
       const len =
         eyeWidth * c.lenMul * (0.82 + 0.2 * lashIntensity) * clamp(sideVisScale, 0.45, 1.1);
       const tipX = p.x + Math.cos(angle) * len;
       const tipY = p.y + Math.sin(angle) * len;
-      const ctrlX = (p.x + tipX) * 0.5 + outDirX * len * 0.08;
-      const ctrlY = (p.y + tipY) * 0.5 + len * 0.05;
+      const ctrlOff = rotVec(outDirX * len * 0.08, len * 0.05);
+      const ctrlX = (p.x + tipX) * 0.5 + ctrlOff.x;
+      const ctrlY = (p.y + tipY) * 0.5 + ctrlOff.y;
 
-      // Central pinched A-shape core
       drawTaperedVSpike(ctx, p.x, p.y, ctrlX, ctrlY, tipX, tipY, spikeRootW, spikeTipW, spikeColor);
 
-      // Left & right converging side hairs forming an unmistakable pinched "A" silhouette
       const tangentDx = Math.cos(angle + Math.PI * 0.5);
       const tangentDy = Math.sin(angle + Math.PI * 0.5);
+      const bendOff = rotVec(0, len * 0.04);
       for (const sSign of [-1, 1]) {
-        const sRootX = p.x + tangentDx * spikeRootW * 0.58 * sSign;
-        const sRootY = p.y + tangentDy * spikeRootW * 0.2 * sSign;
+        const sRootX = p.x + tangentDx * spikeRootW * 0.52 * sSign;
+        const sRootY = p.y + tangentDy * spikeRootW * 0.52 * sSign;
         drawTaperedCurvedFiber(
           ctx,
           sRootX,
           sRootY,
-          (sRootX + tipX) * 0.5,
-          (sRootY + tipY) * 0.5 + len * 0.04,
+          (sRootX + tipX) * 0.5 + bendOff.x,
+          (sRootY + tipY) * 0.5 + bendOff.y,
           tipX,
           tipY,
           clamp(eyeWidth * 0.013, 0.9, 1.8),
@@ -436,21 +446,21 @@ function drawClusterLashes(
       }
     }
 
-    // 4 tiny spiky lower-lash clusters under outer lower rim
     const lowerAlpha = clamp(0.86 * (0.72 + 0.28 * lashIntensity) * alphaFade, 0.45, 0.9);
     const lowerColor = hexToRgba('#09090B', lowerAlpha);
     for (const lt of [0.46, 0.61, 0.76, 0.9]) {
       const p = samplePoint(seatedLowerPts, lt);
       const lLen = eyeWidth * 0.165 * (0.8 + 0.2 * lashIntensity) * clamp(sideVisScale, 0.45, 1.1);
-      const angle = Math.atan2(1.0, outDirX * (0.18 + lt * 0.42));
+      const angle = Math.atan2(1.0, outDirX * (0.18 + lt * 0.42)) + rollAngle;
       const tipX = p.x + Math.cos(angle) * lLen;
       const tipY = p.y + Math.sin(angle) * lLen;
+      const ctrlOff = rotVec(0, -lLen * 0.06);
       drawTaperedVSpike(
         ctx,
         p.x,
         p.y,
-        (p.x + tipX) * 0.5,
-        (p.y + tipY) * 0.5 - lLen * 0.06,
+        (p.x + tipX) * 0.5 + ctrlOff.x,
+        (p.y + tipY) * 0.5 + ctrlOff.y,
         tipX,
         tipY,
         clamp(eyeWidth * 0.03, 1.5, 3.4),
@@ -464,8 +474,6 @@ function drawClusterLashes(
   }
 
   if (lashStyle === 'fox-cat-flare') {
-    // 3. FOX-CAT-FLARE (Dark Siren, Thai Editorial Glam, Espresso Latte):
-    // Short inner lashes sweeping out into dramatically elongated, angled cat-eye outer lashes (0.92 jet black)
     const tightAlpha = clamp(0.92 * alphaFade, 0.55, 0.96);
     const tightColor = hexToRgba('#09090B', tightAlpha);
     const rootThick = clamp(eyeWidth * 0.036, 2.0, 4.4);
@@ -491,13 +499,14 @@ function drawClusterLashes(
 
     for (const c of catClusters) {
       const p = samplePoint(seatedUpperPts, c.t);
-      const angle = Math.atan2(-1.0, outDirX * c.flare);
+      const angle = Math.atan2(-1.0, outDirX * c.flare) + rollAngle;
       const len =
         eyeWidth * c.lenMul * (0.82 + 0.22 * lashIntensity) * clamp(sideVisScale, 0.45, 1.12);
       const tipX = p.x + Math.cos(angle) * len;
       const tipY = p.y + Math.sin(angle) * len;
-      const ctrlX = (p.x + tipX) * 0.5 + outDirX * len * 0.18;
-      const ctrlY = (p.y + tipY) * 0.5 + len * 0.14;
+      const ctrlOff = rotVec(outDirX * len * 0.18, len * 0.14);
+      const ctrlX = (p.x + tipX) * 0.5 + ctrlOff.x;
+      const ctrlY = (p.y + tipY) * 0.5 + ctrlOff.y;
 
       if (c.bold) {
         drawTaperedVSpike(
@@ -512,14 +521,17 @@ function drawClusterLashes(
           spikeTipW,
           catColor
         );
+        const rOff = rotVec(-outDirX * spikeRootW * 0.32, 0);
+        const cOff = rotVec(-outDirX * len * 0.04, len * 0.04);
+        const tOff = rotVec(-outDirX * len * 0.09, len * 0.08);
         drawTaperedCurvedFiber(
           ctx,
-          p.x - outDirX * spikeRootW * 0.32,
-          p.y,
-          ctrlX - outDirX * len * 0.04,
-          ctrlY + len * 0.04,
-          tipX - outDirX * len * 0.09,
-          tipY + len * 0.08,
+          p.x + rOff.x,
+          p.y + rOff.y,
+          ctrlX + cOff.x,
+          ctrlY + cOff.y,
+          tipX + tOff.x,
+          tipY + tOff.y,
           clamp(eyeWidth * 0.013, 0.9, 1.7),
           catWispColor
         );
@@ -542,7 +554,7 @@ function drawClusterLashes(
     for (const lt of [0.68, 0.81, 0.92]) {
       const p = samplePoint(seatedLowerPts, lt);
       const lLen = eyeWidth * 0.1 * clamp(sideVisScale, 0.45, 1.1);
-      const angle = Math.atan2(1, outDirX * (0.7 + lt * 0.75));
+      const angle = Math.atan2(1, outDirX * (0.7 + lt * 0.75)) + rollAngle;
       drawTaperedVSpike(
         ctx,
         p.x,
@@ -561,18 +573,14 @@ function drawClusterLashes(
     return;
   }
 
-  // 4. FULL-EDITORIAL (Cherry Cola, Dark Romantic, Bronzed Soft Glam, Y2K Chrome):
-  // Dense, layered, softly curled plush lashes across the entire upper rim with a smudged dark tightline
-  ctx.save();
-  if ('filter' in ctx) ctx.filter = `blur(${clamp(eyeWidth * 0.014, 1.0, 2.2)}px)`;
+  // 4. FULL-EDITORIAL: Layered plush lashes + soft shadow tightline (zero ctx.filter)
   drawTaperedHairline(
     ctx,
     seatedUpperPts,
-    clamp(eyeWidth * 0.028, 1.6, 3.6),
-    clamp(eyeWidth * 0.048, 2.6, 5.8),
-    hexToRgba('#09090B', clamp(0.68 * alphaFade, 0.35, 0.78))
+    clamp(eyeWidth * 0.036, 2.0, 4.4),
+    clamp(eyeWidth * 0.06, 3.2, 6.8),
+    hexToRgba('#09090B', clamp(0.28 * alphaFade, 0.14, 0.36))
   );
-  ctx.restore();
 
   const fullLineColor = hexToRgba('#09090B', clamp(0.9 * alphaFade, 0.52, 0.95));
   const fullThick = clamp(eyeWidth * 0.036, 2.0, 4.4);
@@ -602,23 +610,27 @@ function drawClusterLashes(
   for (const c of plushClusters) {
     const p = samplePoint(seatedUpperPts, c.t);
     const flare = 0.14 + c.t * 0.86;
-    const angle = Math.atan2(-1.0, outDirX * flare);
+    const angle = Math.atan2(-1.0, outDirX * flare) + rollAngle;
     const len =
       eyeWidth * c.lenMul * (0.82 + 0.2 * lashIntensity) * clamp(sideVisScale, 0.45, 1.1);
     const tipX = p.x + Math.cos(angle) * len;
     const tipY = p.y + Math.sin(angle) * len;
-    const ctrlX = (p.x + tipX) * 0.5 + outDirX * len * 0.22;
-    const ctrlY = (p.y + tipY) * 0.5 + len * 0.11;
+    const ctrlOff = rotVec(outDirX * len * 0.22, len * 0.11);
+    const ctrlX = (p.x + tipX) * 0.5 + ctrlOff.x;
+    const ctrlY = (p.y + tipY) * 0.5 + ctrlOff.y;
 
     drawTaperedVSpike(ctx, p.x, p.y, ctrlX, ctrlY, tipX, tipY, plushRootW, plushTipW, plushColor);
+    const rOff = rotVec(outDirX * plushRootW * 0.35, 0);
+    const cOff = rotVec(-outDirX * len * 0.08, len * 0.05);
+    const tOff = rotVec(-outDirX * len * 0.11, len * 0.06);
     drawTaperedCurvedFiber(
       ctx,
-      p.x + outDirX * plushRootW * 0.35,
-      p.y,
-      ctrlX - outDirX * len * 0.08,
-      ctrlY + len * 0.05,
-      tipX - outDirX * len * 0.11,
-      tipY + len * 0.06,
+      p.x + rOff.x,
+      p.y + rOff.y,
+      ctrlX + cOff.x,
+      ctrlY + cOff.y,
+      tipX + tOff.x,
+      tipY + tOff.y,
       clamp(eyeWidth * 0.014, 1.0, 1.9),
       plushSecondary
     );
@@ -628,7 +640,7 @@ function drawClusterLashes(
   for (const lt of [0.5, 0.64, 0.77, 0.89]) {
     const p = samplePoint(seatedLowerPts, lt);
     const lLen = eyeWidth * 0.11 * clamp(sideVisScale, 0.45, 1.1);
-    const angle = Math.atan2(1, outDirX * (0.35 + lt * 0.55));
+    const angle = Math.atan2(1, outDirX * (0.35 + lt * 0.55)) + rollAngle;
     drawTaperedVSpike(
       ctx,
       p.x,
@@ -749,6 +761,15 @@ export function renderMakeupOnCanvas(
   const faceSpan = Math.hypot(rightOuter.x - leftOuter.x, rightOuter.y - leftOuter.y);
   if (faceSpan < 20) return;
 
+  // Eye-line roll angle so lashes, wings, blush & contour lock cleanly during head tilts
+  const rollAngle = Math.atan2(rightOuter.y - leftOuter.y, rightOuter.x - leftOuter.x);
+  const cosRoll = Math.cos(rollAngle);
+  const sinRoll = Math.sin(rollAngle);
+  const rotOffset = (dx: number, dy: number): Point => ({
+    x: dx * cosRoll - dy * sinRoll,
+    y: dx * sinRoll + dy * cosRoll,
+  });
+
   const leftEyeWidth = Math.max(8, Math.hypot(leftInner.x - leftOuter.x, leftInner.y - leftOuter.y));
   const rightEyeWidth = Math.max(8, Math.hypot(rightOuter.x - rightInner.x, rightOuter.y - rightInner.y));
 
@@ -756,24 +777,23 @@ export function renderMakeupOnCanvas(
   const lCheekEdge = pt(landmarks, 234, width, height);
   const rCheekEdge = pt(landmarks, 454, width, height);
   const noseTip = pt(landmarks, 4, width, height);
-  const cheekSpan = rCheekEdge.x - lCheekEdge.x;
+  const cheekSpan = Math.hypot(rCheekEdge.x - lCheekEdge.x, rCheekEdge.y - lCheekEdge.y);
 
   let leftScale = 1;
   let rightScale = 1;
   let leftAlphaFade = 1;
   let rightAlphaFade = 1;
 
-  if (Math.abs(cheekSpan) > 12) {
-    const yawRatio = (noseTip.x - lCheekEdge.x) / cheekSpan;
-    leftScale = clamp(yawRatio / 0.5, 0.12, 1.15);
-    rightScale = clamp((1 - yawRatio) / 0.5, 0.12, 1.15);
-    leftAlphaFade = yawRatio < 0.24 ? clamp((yawRatio - 0.08) / 0.16, 0, 1) : 1;
-    rightAlphaFade = yawRatio > 0.76 ? clamp((0.92 - yawRatio) / 0.16, 0, 1) : 1;
+  if (cheekSpan > 12) {
+    const yawProj =
+      ((noseTip.x - lCheekEdge.x) * (rCheekEdge.x - lCheekEdge.x) +
+        (noseTip.y - lCheekEdge.y) * (rCheekEdge.y - lCheekEdge.y)) /
+      (cheekSpan * cheekSpan);
+    leftScale = clamp(yawProj / 0.5, 0.12, 1.15);
+    rightScale = clamp((1 - yawProj) / 0.5, 0.12, 1.15);
+    leftAlphaFade = yawProj < 0.24 ? clamp((yawProj - 0.08) / 0.16, 0, 1) : 1;
+    rightAlphaFade = yawProj > 0.76 ? clamp((0.92 - yawProj) / 0.16, 0, 1) : 1;
   }
-
-  const softBlurPx = Math.max(8, Math.round(faceSpan * 0.036));
-  const blushBlurPx = Math.max(16, Math.round(faceSpan * 0.068));
-  const eyeBlurPx = Math.max(8, Math.round(faceSpan * 0.036));
 
   ctx.save();
 
@@ -785,13 +805,12 @@ export function renderMakeupOnCanvas(
   }
 
   // =========================================================================
-  // 0. GLASS-SKIN GLOW PASS (blur(8px), globalAlpha: 0.16)
+  // 0. GLASS-SKIN GLOW PASS (Pure radial gradients — zero ctx.filter)
   // =========================================================================
   if (z.base > 0.04) {
     ctx.save();
     ctx.globalCompositeOperation = 'soft-light';
-    ctx.globalAlpha = clamp(0.16 * (0.65 + 0.55 * z.base) * intensity, 0.06, 0.24);
-    if ('filter' in ctx) ctx.filter = 'blur(8px)';
+    ctx.globalAlpha = clamp(0.18 * (0.65 + 0.55 * z.base) * intensity, 0.06, 0.25);
     const baseHex = tier === 'deep' ? '#E4B792' : tier === 'tan' ? '#F3D2B3' : '#FFF7F1';
     const baseAlpha = 0.82;
 
@@ -801,9 +820,9 @@ export function renderMakeupOnCanvas(
       ctx,
       foreheadCenter.x,
       foreheadCenter.y,
-      faceSpan * 0.2,
-      faceSpan * 0.09,
-      0,
+      faceSpan * 0.22,
+      faceSpan * 0.11,
+      rollAngle,
       baseHex,
       baseAlpha * 0.85
     );
@@ -811,35 +830,37 @@ export function renderMakeupOnCanvas(
       ctx,
       chinCenter.x,
       chinCenter.y,
-      faceSpan * 0.11,
-      faceSpan * 0.055,
-      0,
+      faceSpan * 0.13,
+      faceSpan * 0.068,
+      rollAngle,
       baseHex,
       baseAlpha * 0.75
     );
 
     if (leftAlphaFade > 0.05) {
       const lUnder = pt(landmarks, 119, width, height);
+      const off = rotOffset(0, -faceSpan * 0.012);
       fillSoftRadialEllipse(
         ctx,
-        lUnder.x,
-        lUnder.y - faceSpan * 0.012,
-        faceSpan * 0.11 * leftScale,
-        faceSpan * 0.052,
-        -0.18,
+        lUnder.x + off.x,
+        lUnder.y + off.y,
+        faceSpan * 0.125 * leftScale,
+        faceSpan * 0.062,
+        rollAngle - 0.18,
         baseHex,
         baseAlpha * leftAlphaFade
       );
     }
     if (rightAlphaFade > 0.05) {
       const rUnder = pt(landmarks, 348, width, height);
+      const off = rotOffset(0, -faceSpan * 0.012);
       fillSoftRadialEllipse(
         ctx,
-        rUnder.x,
-        rUnder.y - faceSpan * 0.012,
-        faceSpan * 0.11 * rightScale,
-        faceSpan * 0.052,
-        0.18,
+        rUnder.x + off.x,
+        rUnder.y + off.y,
+        faceSpan * 0.125 * rightScale,
+        faceSpan * 0.062,
+        rollAngle + 0.18,
         baseHex,
         baseAlpha * rightAlphaFade
       );
@@ -847,7 +868,7 @@ export function renderMakeupOnCanvas(
     ctx.restore();
   }
 
-  // Build slightly inset FACE_OVAL clip boundary so blurred blush/bronzer halos never spill onto hair/backdrop
+  // Build slightly inset FACE_OVAL clip boundary so blush/bronzer halos never spill onto hair/backdrop
   const faceCenterAnchor = pt(landmarks, 4, width, height);
   const faceOvalPts: Point[] = FACE_OVAL.reduce<Point[]>((acc, idx) => {
     if (landmarks[idx]) {
@@ -861,7 +882,7 @@ export function renderMakeupOnCanvas(
   }, []);
 
   // =========================================================================
-  // 1. DIFFUSED BRONZER & SCULPTED CONTOUR (Clipped to FACE_OVAL)
+  // 1. DIFFUSED BRONZER & SCULPTED CONTOUR (Clipped to FACE_OVAL, zero ctx.filter)
   // =========================================================================
   ctx.save();
   if (faceOvalPts.length >= 12) {
@@ -871,33 +892,34 @@ export function renderMakeupOnCanvas(
   }
 
   if (z.blush > 0.02 && tp.bronzerOpacity > 0) {
-    const bAlpha = clamp(tp.bronzerOpacity * 1.15 * lightingFactor * intensity * z.blush, 0, 0.62);
+    const bAlpha = clamp(tp.bronzerOpacity * 1.15 * lightingFactor * intensity * z.blush, 0, 0.58);
     for (const op of ['soft-light', 'multiply'] as const) {
       ctx.save();
       ctx.globalCompositeOperation = op;
-      if ('filter' in ctx) ctx.filter = `blur(${softBlurPx}px)`;
-      const opFactor = op === 'soft-light' ? 0.88 : 0.48;
+      const opFactor = op === 'soft-light' ? 0.85 : 0.45;
 
       if (leftAlphaFade > 0.02) {
         const lTemple = pt(landmarks, 71, width, height);
         const lCheek = pt(landmarks, 116, width, height);
+        const tOff = rotOffset(-faceSpan * 0.03, -faceSpan * 0.13);
+        const cOff = rotOffset(-faceSpan * 0.05 * leftScale, faceSpan * 0.04);
         fillSoftRadialEllipse(
           ctx,
-          lTemple.x - faceSpan * 0.03,
-          lTemple.y - faceSpan * 0.13,
-          faceSpan * 0.25 * leftScale,
-          faceSpan * 0.16,
-          0.35,
+          lTemple.x + tOff.x,
+          lTemple.y + tOff.y,
+          faceSpan * 0.27 * leftScale,
+          faceSpan * 0.18,
+          rollAngle + 0.35,
           tp.bronzerColor,
           bAlpha * opFactor * leftAlphaFade
         );
         fillSoftRadialEllipse(
           ctx,
-          lCheek.x - faceSpan * 0.05 * leftScale,
-          lCheek.y + faceSpan * 0.04,
-          faceSpan * 0.25 * leftScale,
-          faceSpan * 0.14,
-          -0.42,
+          lCheek.x + cOff.x,
+          lCheek.y + cOff.y,
+          faceSpan * 0.27 * leftScale,
+          faceSpan * 0.16,
+          rollAngle - 0.42,
           tp.bronzerColor,
           bAlpha * opFactor * leftAlphaFade
         );
@@ -906,23 +928,25 @@ export function renderMakeupOnCanvas(
       if (rightAlphaFade > 0.02) {
         const rTemple = pt(landmarks, 301, width, height);
         const rCheek = pt(landmarks, 345, width, height);
+        const tOff = rotOffset(faceSpan * 0.03, -faceSpan * 0.13);
+        const cOff = rotOffset(faceSpan * 0.05 * rightScale, faceSpan * 0.04);
         fillSoftRadialEllipse(
           ctx,
-          rTemple.x + faceSpan * 0.03,
-          rTemple.y - faceSpan * 0.13,
-          faceSpan * 0.25 * rightScale,
-          faceSpan * 0.16,
-          -0.35,
+          rTemple.x + tOff.x,
+          rTemple.y + tOff.y,
+          faceSpan * 0.27 * rightScale,
+          faceSpan * 0.18,
+          rollAngle - 0.35,
           tp.bronzerColor,
           bAlpha * opFactor * rightAlphaFade
         );
         fillSoftRadialEllipse(
           ctx,
-          rCheek.x + faceSpan * 0.05 * rightScale,
-          rCheek.y + faceSpan * 0.04,
-          faceSpan * 0.25 * rightScale,
-          faceSpan * 0.14,
-          0.42,
+          rCheek.x + cOff.x,
+          rCheek.y + cOff.y,
+          faceSpan * 0.27 * rightScale,
+          faceSpan * 0.16,
+          rollAngle + 0.42,
           tp.bronzerColor,
           bAlpha * opFactor * rightAlphaFade
         );
@@ -933,11 +957,11 @@ export function renderMakeupOnCanvas(
         ctx,
         noseMid.x,
         noseMid.y,
-        faceSpan * 0.12,
-        faceSpan * 0.06,
-        0,
+        faceSpan * 0.13,
+        faceSpan * 0.07,
+        rollAngle,
         tp.bronzerColor,
-        bAlpha * opFactor * 0.52
+        bAlpha * opFactor * 0.5
       );
       ctx.restore();
     }
@@ -946,8 +970,7 @@ export function renderMakeupOnCanvas(
   if (z.blush > 0.02 && tp.contourOpacity > 0) {
     ctx.save();
     ctx.globalCompositeOperation = 'multiply';
-    if ('filter' in ctx) ctx.filter = `blur(${softBlurPx}px)`;
-    const cAlpha = clamp(tp.contourOpacity * 1.16 * lightingFactor * intensity * z.blush, 0, 0.58);
+    const cAlpha = clamp(tp.contourOpacity * 1.1 * lightingFactor * intensity * z.blush, 0, 0.52);
     const jawAlpha = cAlpha * r.contourJawRatio;
     const noseAlpha = cAlpha * r.contourNoseRatio;
 
@@ -955,15 +978,18 @@ export function renderMakeupOnCanvas(
       const lTragus = pt(landmarks, 234, width, height);
       const lMid = pt(landmarks, 205, width, height);
       const lLow = pt(landmarks, 187, width, height);
+      const off1 = rotOffset(faceSpan * 0.02 * leftScale, faceSpan * 0.02);
+      const off2 = rotOffset(0, faceSpan * 0.04);
+      const off3 = rotOffset(0, faceSpan * 0.02);
       drawSoftRibbon(
         ctx,
         [
-          { x: lTragus.x + faceSpan * 0.02 * leftScale, y: lTragus.y + faceSpan * 0.02 },
-          { x: (lTragus.x + lMid.x) * 0.5, y: (lTragus.y + lMid.y) * 0.5 + faceSpan * 0.04 },
-          { x: lLow.x, y: lLow.y + faceSpan * 0.02 },
+          { x: lTragus.x + off1.x, y: lTragus.y + off1.y },
+          { x: (lTragus.x + lMid.x) * 0.5 + off2.x, y: (lTragus.y + lMid.y) * 0.5 + off2.y },
+          { x: lLow.x + off3.x, y: lLow.y + off3.y },
         ],
-        faceSpan * 0.13 * leftScale,
-        faceSpan * 0.08,
+        faceSpan * 0.145 * leftScale,
+        faceSpan * 0.092,
         tp.contourColor,
         cAlpha * leftAlphaFade
       );
@@ -976,8 +1002,8 @@ export function renderMakeupOnCanvas(
             pt(landmarks, 136, width, height),
             pt(landmarks, 150, width, height),
           ],
-          faceSpan * 0.11 * leftScale,
-          faceSpan * 0.07,
+          faceSpan * 0.125 * leftScale,
+          faceSpan * 0.08,
           tp.contourColor,
           jawAlpha * leftAlphaFade
         );
@@ -988,15 +1014,18 @@ export function renderMakeupOnCanvas(
       const rTragus = pt(landmarks, 454, width, height);
       const rMid = pt(landmarks, 425, width, height);
       const rLow = pt(landmarks, 411, width, height);
+      const off1 = rotOffset(-faceSpan * 0.02 * rightScale, faceSpan * 0.02);
+      const off2 = rotOffset(0, faceSpan * 0.04);
+      const off3 = rotOffset(0, faceSpan * 0.02);
       drawSoftRibbon(
         ctx,
         [
-          { x: rTragus.x - faceSpan * 0.02 * rightScale, y: rTragus.y + faceSpan * 0.02 },
-          { x: (rTragus.x + rMid.x) * 0.5, y: (rTragus.y + rMid.y) * 0.5 + faceSpan * 0.04 },
-          { x: rLow.x, y: rLow.y + faceSpan * 0.02 },
+          { x: rTragus.x + off1.x, y: rTragus.y + off1.y },
+          { x: (rTragus.x + rMid.x) * 0.5 + off2.x, y: (rTragus.y + rMid.y) * 0.5 + off2.y },
+          { x: rLow.x + off3.x, y: rLow.y + off3.y },
         ],
-        faceSpan * 0.13 * rightScale,
-        faceSpan * 0.08,
+        faceSpan * 0.145 * rightScale,
+        faceSpan * 0.092,
         tp.contourColor,
         cAlpha * rightAlphaFade
       );
@@ -1009,8 +1038,8 @@ export function renderMakeupOnCanvas(
             pt(landmarks, 365, width, height),
             pt(landmarks, 379, width, height),
           ],
-          faceSpan * 0.11 * rightScale,
-          faceSpan * 0.07,
+          faceSpan * 0.125 * rightScale,
+          faceSpan * 0.08,
           tp.contourColor,
           jawAlpha * rightAlphaFade
         );
@@ -1026,10 +1055,10 @@ export function renderMakeupOnCanvas(
           pt(landmarks, 196, width, height),
           pt(landmarks, 219, width, height),
         ],
-        faceSpan * 0.042 * leftScale,
-        faceSpan * 0.06,
+        faceSpan * 0.048 * leftScale,
+        faceSpan * 0.065,
         tp.contourColor,
-        noseAlpha * 0.66 * Math.max(0.25, leftAlphaFade)
+        noseAlpha * 0.62 * Math.max(0.25, leftAlphaFade)
       );
       drawSoftRibbon(
         ctx,
@@ -1039,21 +1068,22 @@ export function renderMakeupOnCanvas(
           pt(landmarks, 419, width, height),
           pt(landmarks, 439, width, height),
         ],
-        faceSpan * 0.042 * rightScale,
-        faceSpan * 0.06,
+        faceSpan * 0.048 * rightScale,
+        faceSpan * 0.065,
         tp.contourColor,
-        noseAlpha * 0.66 * Math.max(0.25, rightAlphaFade)
+        noseAlpha * 0.62 * Math.max(0.25, rightAlphaFade)
       );
       const tipShadow = pt(landmarks, 2, width, height);
+      const tOff = rotOffset(0, -faceSpan * 0.012);
       fillSoftRadialEllipse(
         ctx,
-        tipShadow.x,
-        tipShadow.y - faceSpan * 0.012,
-        faceSpan * 0.07,
-        faceSpan * 0.03,
-        0,
+        tipShadow.x + tOff.x,
+        tipShadow.y + tOff.y,
+        faceSpan * 0.078,
+        faceSpan * 0.036,
+        rollAngle,
         tp.contourColor,
-        noseAlpha * 0.65,
+        noseAlpha * 0.62,
         'medium'
       );
     }
@@ -1062,69 +1092,68 @@ export function renderMakeupOnCanvas(
   }
 
   // =========================================================================
-  // 2. MALAR CHEEKBONE & APPLE BLUSH (Clean Under-Eye Triangle, Zero Tear Trough)
+  // 2. RICH CHEEKBONE & NOSE BLUSH (0.45-0.58 center radial gradients, zero ctx.filter)
   // =========================================================================
   if (z.blush > 0.02 && tp.blushOpacity > 0) {
     const isRichSkin = tier === 'deep' || tier === 'tan';
-    const bAlpha = clamp(
-      tp.blushOpacity * (isRichSkin ? 1.24 : 1.16) * lightingFactor * intensity * z.blush,
-      0.24,
-      isRichSkin ? 0.76 : 0.68
+    const centerStrength = clamp(
+      (0.45 + 0.13 * clamp(tp.blushOpacity, 0, 1)) *
+        (isRichSkin ? 1.08 : 1.0) *
+        lightingFactor *
+        intensity *
+        z.blush,
+      0.34,
+      0.64
     );
 
-    const lowerEyeY = (pt(landmarks, 145, width, height).y + pt(landmarks, 374, width, height).y) * 0.5;
     const noseMidAnchor = pt(landmarks, 195, width, height);
     const noseTipAnchor = pt(landmarks, 4, width, height);
-    const minCheekY = lowerEyeY + faceSpan * 0.155;
-    const maxCheekY = noseTipAnchor.y + faceSpan * 0.032;
 
     const getCheekTarget = (side: 'left' | 'right'): Point => {
+      const zygomaOuter = pt(landmarks, side === 'left' ? 116 : 345, width, height);
+      const zygomaMid = pt(landmarks, side === 'left' ? 123 : 352, width, height);
       const apple = pt(landmarks, side === 'left' ? 50 : 280, width, height);
-      const outerZygoma = pt(landmarks, side === 'left' ? 116 : 345, width, height);
-      const midCheek = pt(landmarks, side === 'left' ? 205 : 425, width, height);
 
-      let rawX: number;
-      let rawY: number;
       if (r.blushStyle === 'high_igari' || r.blushStyle === 'sun_flushed' || r.blushStyle === 'undereye_nose') {
-        // Upper malar cheek apple aligned horizontally with mid-nose/nostrils (below orbital bone)
-        rawX = apple.x * 0.72 + midCheek.x * 0.28;
-        rawY = apple.y * 0.6 + noseMidAnchor.y * 0.4 + faceSpan * 0.028;
-      } else if (r.blushStyle === 'lifted_cheek' || r.blushStyle === 'bronzed_drape' || r.blushStyle === 'hollow_contour') {
-        // Outer cheekbone sweeping up toward mid-ear/temple
-        rawX = apple.x * 0.42 + outerZygoma.x * 0.58;
-        rawY = apple.y * 0.58 + outerZygoma.y * 0.42 + faceSpan * 0.015;
-      } else {
-        // Balanced cheekbone sweep
-        rawX = apple.x * 0.6 + outerZygoma.x * 0.4;
-        rawY = apple.y * 0.65 + outerZygoma.y * 0.35 + faceSpan * 0.018;
+        const off = rotOffset(0, faceSpan * 0.014);
+        return {
+          x: apple.x * 0.65 + zygomaMid.x * 0.35 + off.x,
+          y: apple.y * 0.65 + zygomaMid.y * 0.35 + off.y,
+        };
       }
-
+      if (r.blushStyle === 'lifted_cheek' || r.blushStyle === 'bronzed_drape' || r.blushStyle === 'hollow_contour') {
+        const off = rotOffset(0, faceSpan * 0.012);
+        return {
+          x: zygomaOuter.x * 0.45 + zygomaMid.x * 0.35 + apple.x * 0.2 + off.x,
+          y: zygomaOuter.y * 0.45 + zygomaMid.y * 0.35 + apple.y * 0.2 + off.y,
+        };
+      }
+      const off = rotOffset(0, faceSpan * 0.014);
       return {
-        x: rawX,
-        y: clamp(rawY, minCheekY, maxCheekY),
+        x: apple.x * 0.45 + zygomaMid.x * 0.35 + zygomaOuter.x * 0.2 + off.x,
+        y: apple.y * 0.45 + zygomaMid.y * 0.35 + zygomaOuter.y * 0.2 + off.y,
       };
     };
 
     const isEditorialFlush =
       r.blushStyle === 'sun_flushed' || r.blushStyle === 'high_igari' || r.blushStyle === 'undereye_nose';
-    const rxBase = faceSpan * (isEditorialFlush ? 0.22 : 0.205);
-    const ryBase = faceSpan * (isEditorialFlush ? 0.095 : 0.09);
+    const rxBase = faceSpan * (isEditorialFlush ? 0.235 : 0.22);
+    const ryBase = faceSpan * (isEditorialFlush ? 0.118 : 0.108);
 
     const blushPasses: Array<{ op: GlobalCompositeOperation; weight: number }> = isRichSkin
       ? [
-          { op: 'source-over', weight: 0.88 },
-          { op: 'overlay', weight: 0.42 },
+          { op: 'source-over', weight: 0.72 },
+          { op: 'overlay', weight: 0.36 },
         ]
       : [
-          { op: 'source-over', weight: 0.56 },
-          { op: 'multiply', weight: 0.52 },
+          { op: 'multiply', weight: 0.56 },
+          { op: 'source-over', weight: 0.48 },
         ];
 
     for (const { op, weight } of blushPasses) {
       ctx.save();
       ctx.globalCompositeOperation = op;
-      if ('filter' in ctx) ctx.filter = `blur(${Math.max(20, blushBlurPx)}px)`;
-      const passAlpha = bAlpha * weight;
+      const passAlpha = centerStrength * weight;
 
       if (leftAlphaFade > 0.02) {
         const lc = getCheekTarget('left');
@@ -1134,7 +1163,7 @@ export function renderMakeupOnCanvas(
           lc.y,
           rxBase * leftScale,
           ryBase,
-          isEditorialFlush ? -0.14 : -0.34,
+          rollAngle + (isEditorialFlush ? -0.14 : -0.34),
           tp.blushColor,
           passAlpha * leftAlphaFade
         );
@@ -1148,40 +1177,34 @@ export function renderMakeupOnCanvas(
           rc.y,
           rxBase * rightScale,
           ryBase,
-          isEditorialFlush ? 0.14 : 0.34,
+          rollAngle + (isEditorialFlush ? 0.14 : 0.34),
           tp.blushColor,
           passAlpha * rightAlphaFade
         );
       }
 
-      // Nose-bridge & nose-tip flush (vibrant Igari/Sunlit Berry bridge sweep, cute Douyin nose-tip dab)
-      if (r.blushStyle === 'high_igari' || r.blushStyle === 'sun_flushed') {
-        fillSoftRadialEllipse(
-          ctx,
-          noseMidAnchor.x,
-          noseMidAnchor.y + faceSpan * 0.02,
-          faceSpan * 0.16,
-          faceSpan * 0.062,
-          0,
-          tp.blushColor,
-          passAlpha * 0.85
-        );
-      }
-      const noseDabScale =
-        r.blushStyle === 'undereye_nose'
-          ? 0.78
-          : r.blushStyle === 'high_igari' || r.blushStyle === 'sun_flushed'
-          ? 0.72
-          : 0.24;
+      // Soft nose-bridge & nose-tip flush anchored to 195 & 4
+      const bridgeOff = rotOffset(0, faceSpan * 0.018);
       fillSoftRadialEllipse(
         ctx,
-        noseTipAnchor.x,
-        noseTipAnchor.y - faceSpan * 0.01,
-        faceSpan * 0.1,
-        faceSpan * 0.056,
-        0,
+        noseMidAnchor.x + bridgeOff.x,
+        noseMidAnchor.y + bridgeOff.y,
+        faceSpan * (isEditorialFlush ? 0.165 : 0.11),
+        faceSpan * (isEditorialFlush ? 0.068 : 0.048),
+        rollAngle,
         tp.blushColor,
-        passAlpha * noseDabScale
+        passAlpha * (isEditorialFlush ? 0.85 : 0.38)
+      );
+      const tipOff = rotOffset(0, -faceSpan * 0.008);
+      fillSoftRadialEllipse(
+        ctx,
+        noseTipAnchor.x + tipOff.x,
+        noseTipAnchor.y + tipOff.y,
+        faceSpan * 0.105,
+        faceSpan * 0.06,
+        rollAngle,
+        tp.blushColor,
+        passAlpha * (isEditorialFlush ? 0.82 : 0.44)
       );
       ctx.restore();
     }
@@ -1195,17 +1218,20 @@ export function renderMakeupOnCanvas(
     const lAnchor = pt(landmarks, 50, width, height);
     const rAnchor = pt(landmarks, 280, width, height);
     const freckleRadius = clamp(faceSpan * 0.0046, 1.5, 2.8);
+    const noseOff = rotOffset(0, faceSpan * 0.03);
+    const cheekOff = rotOffset(0, -faceSpan * 0.01);
     for (const { p, fade } of [
-      { p: { x: noseMid.x, y: noseMid.y + faceSpan * 0.03 }, fade: 1 },
-      { p: { x: lAnchor.x, y: lAnchor.y - faceSpan * 0.01 }, fade: leftAlphaFade },
-      { p: { x: rAnchor.x, y: rAnchor.y - faceSpan * 0.01 }, fade: rightAlphaFade },
+      { p: { x: noseMid.x + noseOff.x, y: noseMid.y + noseOff.y }, fade: 1 },
+      { p: { x: lAnchor.x + cheekOff.x, y: lAnchor.y + cheekOff.y }, fade: leftAlphaFade },
+      { p: { x: rAnchor.x + cheekOff.x, y: rAnchor.y + cheekOff.y }, fade: rightAlphaFade },
     ]) {
       if (fade <= 0.05) continue;
       for (const [dx, dy, op] of FRECKLE_SEEDS) {
+        const fOff = rotOffset(dx * faceSpan, dy * faceSpan);
         fillSoftRadialEllipse(
           ctx,
-          p.x + dx * faceSpan,
-          p.y + dy * faceSpan,
+          p.x + fOff.x,
+          p.y + fOff.y,
           freckleRadius,
           freckleRadius,
           0,
@@ -1218,11 +1244,10 @@ export function renderMakeupOnCanvas(
     ctx.restore();
   }
 
-  // Pearl Specular Highlights (screen blend across cheekbones, nose bridge, tip & Cupid's bow)
+  // Pearl Specular Highlights (pure radial gradient screen blend, zero ctx.filter)
   if (z.blush > 0.02 && tp.highlightIntensity > 0) {
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
-    if ('filter' in ctx) ctx.filter = 'blur(10px)';
     const hAlpha = clamp(
       (tier === 'deep' ? 0.52 : tier === 'tan' ? 0.45 : 0.36) *
         tp.highlightIntensity *
@@ -1233,35 +1258,37 @@ export function renderMakeupOnCanvas(
       0.62
     );
     const noseBridge = pt(landmarks, 197, width, height);
-    const noseTip = pt(landmarks, 4, width, height);
     const cupidsBow = pt(landmarks, 0, width, height);
+    const cOff = rotOffset(0, -faceSpan * 0.008);
 
-    fillSoftRadialEllipse(ctx, noseBridge.x, noseBridge.y, faceSpan * 0.026, faceSpan * 0.09, 0, tp.highlightTint, hAlpha * 0.88);
-    fillSoftRadialEllipse(ctx, noseTip.x, noseTip.y, faceSpan * 0.034, faceSpan * 0.03, 0, tp.highlightTint, hAlpha * 1.12);
-    fillSoftRadialEllipse(ctx, cupidsBow.x, cupidsBow.y - faceSpan * 0.008, faceSpan * 0.04, faceSpan * 0.016, 0, tp.highlightTint, hAlpha * 0.78);
+    fillSoftRadialEllipse(ctx, noseBridge.x, noseBridge.y, faceSpan * 0.03, faceSpan * 0.095, rollAngle, tp.highlightTint, hAlpha * 0.88);
+    fillSoftRadialEllipse(ctx, noseTip.x, noseTip.y, faceSpan * 0.038, faceSpan * 0.034, rollAngle, tp.highlightTint, hAlpha * 1.1);
+    fillSoftRadialEllipse(ctx, cupidsBow.x + cOff.x, cupidsBow.y + cOff.y, faceSpan * 0.044, faceSpan * 0.02, rollAngle, tp.highlightTint, hAlpha * 0.78);
 
     if (leftAlphaFade > 0.02) {
       const lHigh = pt(landmarks, 117, width, height);
+      const off = rotOffset(-faceSpan * 0.01 * leftScale, faceSpan * 0.012);
       fillSoftRadialEllipse(
         ctx,
-        lHigh.x - faceSpan * 0.01 * leftScale,
-        lHigh.y + faceSpan * 0.012,
-        faceSpan * 0.115 * leftScale,
-        faceSpan * 0.042,
-        -0.34,
+        lHigh.x + off.x,
+        lHigh.y + off.y,
+        faceSpan * 0.125 * leftScale,
+        faceSpan * 0.048,
+        rollAngle - 0.34,
         tp.highlightTint,
         hAlpha * leftAlphaFade
       );
     }
     if (rightAlphaFade > 0.02) {
       const rHigh = pt(landmarks, 346, width, height);
+      const off = rotOffset(faceSpan * 0.01 * rightScale, faceSpan * 0.012);
       fillSoftRadialEllipse(
         ctx,
-        rHigh.x + faceSpan * 0.01 * rightScale,
-        rHigh.y + faceSpan * 0.012,
-        faceSpan * 0.115 * rightScale,
-        faceSpan * 0.042,
-        0.34,
+        rHigh.x + off.x,
+        rHigh.y + off.y,
+        faceSpan * 0.125 * rightScale,
+        faceSpan * 0.048,
+        rollAngle + 0.34,
         tp.highlightTint,
         hAlpha * rightAlphaFade
       );
@@ -1272,7 +1299,7 @@ export function renderMakeupOnCanvas(
   // End FACE_OVAL clip for bronzer, contour, blush, freckles & cheek highlights
   ctx.restore();
 
-  // Sculpted Anchored Brow Tint (strictly inside real eyebrow landmarks)
+  // Sculpted Anchored Brow Tint (soft radial spine ribbons inside brow loop — zero ctx.filter)
   if (z.brows > 0.02 && r.browIntensity > 0) {
     const browTintAlpha = clamp(
       (0.18 + 0.34 * r.browIntensity) * intensity * z.brows,
@@ -1284,18 +1311,39 @@ export function renderMakeupOnCanvas(
     const drawAnchoredBrow = (browIds: number[], alphaFade: number) => {
       if (alphaFade <= 0.05) return;
       const pts = browIds.map((i) => pt(landmarks, i, width, height));
+      const spinePts: Point[] = [];
+      for (let idx = 0; idx < 5; idx++) {
+        spinePts.push({
+          x: (pts[idx].x + pts[9 - idx].x) * 0.5,
+          y: (pts[idx].y + pts[9 - idx].y) * 0.5,
+        });
+      }
       ctx.save();
       ctx.beginPath();
       traceSmoothLoop(ctx, pts);
       ctx.clip();
-      if ('filter' in ctx) ctx.filter = `blur(${Math.max(2, Math.round(faceSpan * 0.009))}px)`;
+
       ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = hexToRgba(browTintColor, browTintAlpha * 0.58 * alphaFade);
-      ctx.fillRect(0, 0, width, height);
+      drawSoftRibbon(
+        ctx,
+        spinePts,
+        faceSpan * 0.045,
+        faceSpan * 0.022,
+        browTintColor,
+        browTintAlpha * 0.58 * alphaFade,
+        'medium'
+      );
 
       ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = hexToRgba(browTintColor, browTintAlpha * 0.65 * alphaFade);
-      ctx.fillRect(0, 0, width, height);
+      drawSoftRibbon(
+        ctx,
+        spinePts,
+        faceSpan * 0.042,
+        faceSpan * 0.02,
+        browTintColor,
+        browTintAlpha * 0.68 * alphaFade,
+        'medium'
+      );
 
       if (r.browFeathered) {
         ctx.strokeStyle = hexToRgba('#1C120E', clamp(browTintAlpha * 0.78 * alphaFade, 0.1, 0.34));
@@ -1355,8 +1403,6 @@ export function renderMakeupOnCanvas(
       traceSmoothLoop(ctx, apertureIds.map((i) => pt(landmarks, i, width, height)));
       ctx.clip('evenodd');
 
-      if ('filter' in ctx) ctx.filter = `blur(${Math.max(8, eyeBlurPx)}px)`;
-
       const outP = pt(landmarks, outerIdx, width, height);
       const inP = pt(landmarks, innerIdx, width, height);
       const creaseP = pt(landmarks, creaseIdx, width, height);
@@ -1369,41 +1415,40 @@ export function renderMakeupOnCanvas(
       );
 
       if (r.eyeshadowIcyWash) {
-        // Metallic icy-silver / frosted pearl across the entire mobile lid
         ctx.globalCompositeOperation = 'source-over';
         fillSoftRadialEllipse(
           ctx,
           (lidP.x + creaseP.x) * 0.5,
           (lidP.y + creaseP.y) * 0.5,
-          faceSpan * 0.16 * sideVis,
-          faceSpan * 0.082,
-          0,
+          faceSpan * 0.17 * sideVis,
+          faceSpan * 0.088,
+          rollAngle,
           tp.eyeshadowLidColor,
           sAlpha * (isRichSkin ? 0.58 : 0.48),
           'wide'
         );
         ctx.globalCompositeOperation = 'screen';
+        const lOff = rotOffset(0, -faceSpan * 0.008);
         fillSoftRadialEllipse(
           ctx,
-          lidP.x,
-          lidP.y - faceSpan * 0.008,
-          faceSpan * 0.145 * sideVis,
-          faceSpan * 0.068,
-          0,
+          lidP.x + lOff.x,
+          lidP.y + lOff.y,
+          faceSpan * 0.155 * sideVis,
+          faceSpan * 0.074,
+          rollAngle,
           tp.eyeshadowLidColor,
           sAlpha * 0.85,
           'wide'
         );
       } else {
-        // Rich copper-bronze, cherry-rose, burgundy, or charcoal mobile lid wash
         ctx.globalCompositeOperation = 'source-over';
         fillSoftRadialEllipse(
           ctx,
           (lidP.x + creaseP.x) * 0.5,
           (lidP.y + creaseP.y) * 0.5,
-          faceSpan * 0.16 * sideVis,
-          faceSpan * 0.082,
-          0,
+          faceSpan * 0.17 * sideVis,
+          faceSpan * 0.088,
+          rollAngle,
           tp.eyeshadowLidColor,
           sAlpha * (isRichSkin ? 0.76 : 0.52),
           'wide'
@@ -1413,29 +1458,27 @@ export function renderMakeupOnCanvas(
           ctx,
           (lidP.x + creaseP.x) * 0.5,
           (lidP.y + creaseP.y) * 0.5,
-          faceSpan * 0.155 * sideVis,
-          faceSpan * 0.08,
-          0,
+          faceSpan * 0.165 * sideVis,
+          faceSpan * 0.085,
+          rollAngle,
           tp.eyeshadowLidColor,
           sAlpha * (isRichSkin ? 0.44 : 0.58),
           'wide'
         );
       }
 
-      // Outer-V smoky crease sweep (pulled diagonally toward temple on Siren / Thai Glam)
-      const outerCreaseX =
-        (outP.x + creaseP.x) * 0.52 + (isTempleWingShadow ? outDirX * faceSpan * 0.045 * sideVis : 0);
-      const outerCreaseY =
-        (outP.y + creaseP.y) * 0.5 - (isTempleWingShadow ? faceSpan * 0.018 : 0);
+      const outerWingOff = rotOffset(isTempleWingShadow ? outDirX * faceSpan * 0.045 * sideVis : 0, isTempleWingShadow ? -faceSpan * 0.018 : 0);
+      const outerCreaseX = (outP.x + creaseP.x) * 0.52 + outerWingOff.x;
+      const outerCreaseY = (outP.y + creaseP.y) * 0.5 + outerWingOff.y;
 
       ctx.globalCompositeOperation = 'source-over';
       fillSoftRadialEllipse(
         ctx,
         outerCreaseX,
         outerCreaseY,
-        faceSpan * 0.155 * sideVis,
-        faceSpan * 0.08,
-        outDirX * -0.22,
+        faceSpan * 0.165 * sideVis,
+        faceSpan * 0.086,
+        rollAngle + outDirX * -0.22,
         tp.eyeshadowCreaseColor,
         sAlpha * (isRichSkin ? 0.65 : 0.55),
         'wide'
@@ -1445,24 +1488,24 @@ export function renderMakeupOnCanvas(
         ctx,
         outerCreaseX,
         outerCreaseY,
-        faceSpan * 0.145 * sideVis,
-        faceSpan * 0.075,
-        outDirX * -0.22,
+        faceSpan * 0.155 * sideVis,
+        faceSpan * 0.08,
+        rollAngle + outDirX * -0.22,
         tp.eyeshadowCreaseColor,
         sAlpha * 0.65,
         'wide'
       );
 
-      // Visible champagne-gold / icy-pearl lid shimmer (screen blend)
       if (r.eyeshadowShimmer) {
         ctx.globalCompositeOperation = 'screen';
+        const sOff = rotOffset(0, -faceSpan * 0.008);
         fillSoftRadialEllipse(
           ctx,
-          (lidP.x + inP.x * 0.3) / 1.3,
-          lidP.y - faceSpan * 0.008,
-          faceSpan * 0.095 * sideVis,
-          faceSpan * 0.045,
-          0,
+          (lidP.x + inP.x * 0.3) / 1.3 + sOff.x,
+          (lidP.y + inP.y * 0.3) / 1.3 + sOff.y,
+          faceSpan * 0.1 * sideVis,
+          faceSpan * 0.05,
+          rollAngle,
           tp.highlightTint,
           clamp((isRichSkin ? 0.62 : 0.52) * intensity * z.eyes * alphaFade, 0, 0.72),
           'wide'
@@ -1471,17 +1514,16 @@ export function renderMakeupOnCanvas(
 
       ctx.restore();
 
-      // Smoky lower-lash outer sweep
+      // Smoky lower-lash outer sweep (zero ctx.filter)
       if (r.eyeshadowSmokyLower) {
         ctx.save();
         ctx.globalCompositeOperation = isRichSkin ? 'source-over' : 'multiply';
-        if ('filter' in ctx) ctx.filter = `blur(${Math.max(4, Math.round(eyeBlurPx * 0.72))}px)`;
         const lowerPts = lowerIds.slice(3, 8).map((i) => pt(landmarks, i, width, height));
         drawSoftRibbon(
           ctx,
           lowerPts,
-          faceSpan * 0.026 * sideVis,
-          faceSpan * 0.017,
+          faceSpan * 0.03 * sideVis,
+          faceSpan * 0.02,
           tp.eyeshadowCreaseColor,
           sAlpha * (isRichSkin ? 0.58 : 0.55)
         );
@@ -1516,7 +1558,7 @@ export function renderMakeupOnCanvas(
   }
 
   // =========================================================================
-  // 4. TAPERED WINGED EYELINER & WISPY / DOUYIN CLUSTER LASHES
+  // 4. TAPERED WINGED EYELINER & ROLL-LOCKED CLUSTER LASHES
   // =========================================================================
   const leftUpperPts = LEFT_EYE_UPPER.map((i) => pt(landmarks, i, width, height));
   const rightUpperPts = RIGHT_EYE_UPPER.map((i) => pt(landmarks, i, width, height));
@@ -1527,8 +1569,6 @@ export function renderMakeupOnCanvas(
     const drawSideLiner = (
       upperPts: Point[],
       lowerPts: Point[],
-      outP: Point,
-      inP: Point,
       eyeW: number,
       dirX: number,
       sideVis: number,
@@ -1555,11 +1595,10 @@ export function renderMakeupOnCanvas(
         3.6
       );
       const innerPx = Math.max(0.75, basePx * 0.45);
-      const seatedPts = computeSeatedEyeRim(upperPts, lowerPts, eyeW);
+      const seatedPts = computeSeatedEyeRim(upperPts, lowerPts, eyeW, rollAngle);
       const seatedIn = seatedPts[0];
       const seatedOut = seatedPts[seatedPts.length - 1];
 
-      // Tightline hugging the true upper eyelid margin
       drawTaperedHairline(ctx, seatedPts, innerPx, basePx, lColor);
 
       if (r.linerStyle !== 'subtle_tightline' && r.linerStyle !== 'soft_lash') {
@@ -1584,30 +1623,29 @@ export function renderMakeupOnCanvas(
             ? -eyeW * 0.18
             : -eyeW * 0.12;
 
-        const tipX = seatedOut.x + dirX * wingLen;
-        const tipY = seatedOut.y + wingTiltY;
+        const wingVec = rotOffset(dirX * wingLen, wingTiltY);
+        const tipX = seatedOut.x + wingVec.x;
+        const tipY = seatedOut.y + wingVec.y;
         const baseStart = seatedPts[Math.max(0, seatedPts.length - 3)];
-        // Crisp filled wing polygon tapering from outer lash rim to razor point
+        const upOff = rotOffset(0, -basePx * 0.52);
+        const c1 = rotOffset(dirX * wingLen * 0.45, wingTiltY * 0.42 - basePx * 0.24);
+        const c2 = rotOffset(dirX * wingLen * 0.48, wingTiltY * 0.36 + basePx * 0.42);
+        const endOff = rotOffset(-dirX * basePx * 0.2, basePx * 0.46);
+
         ctx.fillStyle = lColor;
         ctx.beginPath();
-        ctx.moveTo(baseStart.x, baseStart.y - basePx * 0.52);
+        ctx.moveTo(baseStart.x + upOff.x, baseStart.y + upOff.y);
+        ctx.quadraticCurveTo(seatedOut.x + c1.x, seatedOut.y + c1.y, tipX, tipY);
         ctx.quadraticCurveTo(
-          seatedOut.x + dirX * wingLen * 0.45,
-          seatedOut.y + wingTiltY * 0.42 - basePx * 0.24,
-          tipX,
-          tipY
-        );
-        ctx.quadraticCurveTo(
-          seatedOut.x + dirX * wingLen * 0.48,
-          seatedOut.y + wingTiltY * 0.36 + basePx * 0.42,
-          seatedOut.x - dirX * basePx * 0.2,
-          seatedOut.y + basePx * 0.46
+          seatedOut.x + c2.x,
+          seatedOut.y + c2.y,
+          seatedOut.x + endOff.x,
+          seatedOut.y + endOff.y
         );
         ctx.closePath();
         ctx.fill();
       }
 
-      // Sharp inner-corner fox-eye point (Dark Siren, Thai Editorial Glam, Espresso Latte, Cherry Cola, Dark Romantic)
       if (isFoxCatWing || r.linerStyle === 'winged_brown_black') {
         const innerWingLen =
           r.linerStyle === 'siren_fox'
@@ -1615,13 +1653,17 @@ export function renderMakeupOnCanvas(
             : r.linerStyle === 'classic_black_wing' || r.linerStyle === 'espresso_wash'
             ? eyeW * 0.145
             : eyeW * 0.1;
-        const beakTipX = seatedIn.x - dirX * innerWingLen * sideVis;
-        const beakTipY =
-          seatedIn.y + eyeW * (r.linerStyle === 'siren_fox' ? 0.056 : 0.044);
+        const beakVec = rotOffset(
+          -dirX * innerWingLen * sideVis,
+          eyeW * (r.linerStyle === 'siren_fox' ? 0.056 : 0.044)
+        );
+        const rootVec = rotOffset(dirX * basePx * 0.15, 0);
+        const beakTipX = seatedIn.x + beakVec.x;
+        const beakTipY = seatedIn.y + beakVec.y;
         drawTaperedVSpike(
           ctx,
-          seatedIn.x + dirX * basePx * 0.15,
-          seatedIn.y,
+          seatedIn.x + rootVec.x,
+          seatedIn.y + rootVec.y,
           (seatedIn.x + beakTipX) * 0.5,
           (seatedIn.y + beakTipY) * 0.5,
           beakTipX,
@@ -1631,31 +1673,11 @@ export function renderMakeupOnCanvas(
           lColor
         );
       }
-      void outP;
-      void inP;
       ctx.restore();
     };
 
-    drawSideLiner(
-      leftUpperPts,
-      leftLowerPts,
-      leftOuter,
-      leftInner,
-      leftEyeWidth,
-      -1,
-      leftScale,
-      leftAlphaFade
-    );
-    drawSideLiner(
-      rightUpperPts,
-      rightLowerPts,
-      rightOuter,
-      rightInner,
-      rightEyeWidth,
-      1,
-      rightScale,
-      rightAlphaFade
-    );
+    drawSideLiner(leftUpperPts, leftLowerPts, leftEyeWidth, -1, leftScale, leftAlphaFade);
+    drawSideLiner(rightUpperPts, rightLowerPts, rightEyeWidth, 1, rightScale, rightAlphaFade);
   }
 
   if (z.eyes > 0.02) {
@@ -1665,6 +1687,7 @@ export function renderMakeupOnCanvas(
       leftLowerPts,
       'left',
       leftEyeWidth,
+      rollAngle,
       r.lashStyle,
       r.lashIntensity * intensity * z.eyes,
       leftScale,
@@ -1676,6 +1699,7 @@ export function renderMakeupOnCanvas(
       rightLowerPts,
       'right',
       rightEyeWidth,
+      rollAngle,
       r.lashStyle,
       r.lashIntensity * intensity * z.eyes,
       rightScale,
@@ -1738,7 +1762,7 @@ export function renderMakeupOnCanvas(
   }
 
   // =========================================================================
-  // 5. PHOTOGRAPHIC LIP BLENDING (Zero Stroke + Blur(6px) Liner + Soft-Light/Overlay)
+  // 5. TIKTOK-GRADE CURVED OMBRE LIPS (Bezier Curves + Evenodd Clip + Zero Blur)
   // =========================================================================
   if (z.lips > 0.02) {
     ctx.save();
@@ -1755,15 +1779,17 @@ export function renderMakeupOnCanvas(
       12,
       Math.hypot(rightCorner.x - leftCorner.x, rightCorner.y - leftCorner.y) * 0.5
     );
-    const lipHeight = Math.max(8, lowerLip.y - cupidsBow.y);
+    const lipHeight = Math.max(
+      8,
+      Math.hypot(lowerLip.x - cupidsBow.x, lowerLip.y - cupidsBow.y)
+    );
 
-    // Minimal anatomical lip contour expansion (no exaggerated sticker edges)
     const overlineMult =
       look.key === 'thai_glam' || look.key === 'siren' || look.key === 'cherry_cola'
-        ? 0.007
+        ? 0.0045
         : look.key === 'clean_girl'
-        ? 0.003
-        : 0.005;
+        ? 0.002
+        : 0.0032;
     const sculptedOuterLipPts = LIPS_OUTER.map((idx, k) => {
       const p = outerLipPts[k];
       const isCorner = idx === 61 || idx === 291;
@@ -1772,121 +1798,69 @@ export function renderMakeupOnCanvas(
       const dx = p.x - lipCenter.x;
       const dy = p.y - lipCenter.y;
       const len = Math.hypot(dx, dy) || 1;
-      const weight = isCorner ? 0.1 : isCupidsPeakOrCenter || isBottomCenter ? 1.05 : 0.55;
-      const expand = Math.max(0.3, faceSpan * overlineMult * weight);
+      const weight = isCorner ? 0.08 : isCupidsPeakOrCenter || isBottomCenter ? 1.0 : 0.5;
+      const expand = Math.max(0.25, faceSpan * overlineMult * weight);
       return { x: p.x + (dx / len) * expand, y: p.y + (dy / len) * expand };
     });
 
-    // Clip everything strictly inside outer lip polygon (excluding inner mouth opening)
+    // Smooth midpoint quadratic Bezier clip subtracting inner mouth (zero teeth overlap)
     ctx.beginPath();
     traceSmoothLoop(ctx, sculptedOuterLipPts, true);
     traceSmoothLoop(ctx, innerLipPts, true);
     ctx.clip('evenodd');
 
-    const isVelvetLook = r.lipStyle === 'vampy_velvet';
     const isSheerCleanGirl = look.key === 'clean_girl';
+    const isOmbreCenterLook =
+      look.key === 'douyin' ||
+      look.key === 'igari_blush' ||
+      look.key === 'strawberry' ||
+      look.key === 'cherry_cola' ||
+      look.key === 'dark_romantic' ||
+      custom?.blushPlacement === 'under-eye-igari';
 
-    // STEP A: Translucent Base Lip Wash (soft-light + overlay ONLY, keeping real lip lines 100% visible)
-    const baseSoftLight = isSheerCleanGirl
-      ? clamp(0.42 * intensity * z.lips, 0.18, 0.48)
-      : clamp((0.52 + 0.16 * tp.lipOpacity) * intensity * z.lips, 0.34, 0.68);
-    const baseOverlay = isSheerCleanGirl
-      ? clamp(0.2 * intensity * z.lips, 0.08, 0.25)
-      : clamp((0.26 + 0.12 * tp.lipOpacity) * intensity * z.lips, 0.18, 0.38);
-
-    ctx.save();
-    if ('filter' in ctx) ctx.filter = 'blur(4px)';
-    ctx.globalCompositeOperation = 'soft-light';
-    ctx.fillStyle = hexToRgba(tp.lipColor, baseSoftLight);
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.globalCompositeOperation = 'overlay';
-    ctx.fillStyle = hexToRgba(tp.lipColor, baseOverlay);
-    ctx.fillRect(0, 0, width, height);
-
-    // Slight natural multiply depth only for deep vampy/editorial shades on lighter skin
-    if (isVelvetLook && tier !== 'deep') {
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = hexToRgba(tp.lipColor, clamp(0.24 * intensity * z.lips, 0.1, 0.3));
-      ctx.fillRect(0, 0, width, height);
-    }
-    ctx.restore();
-
-    // STEP B: Soft-Blurred Inner Perimeter Lip Liner (ctx.filter = "blur(6px)", multiply, ZERO stroke)
-    // Lowered to 0.28 on Rich Deep skin so it blends naturally without a dark ring; 0.35-0.48 otherwise.
-    const linerAlpha =
-      tier === 'deep'
-        ? clamp(0.28 * intensity * z.lips, 0.14, 0.32)
-        : isSheerCleanGirl
-        ? clamp(0.32 * intensity * z.lips, 0.16, 0.38)
-        : clamp((0.35 + 0.13 * tp.lipOpacity) * intensity * z.lips, 0.35, 0.48);
-
-    // Build expanded outer boundary (beyond clip) & slightly contracted inner lip path for smooth inward blur gradient
-    const expandedOuterPts = sculptedOuterLipPts.map((p) => {
-      const dx = p.x - lipCenter.x;
-      const dy = p.y - lipCenter.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const pad = clamp(faceSpan * 0.015, 2.5, 6);
-      return { x: p.x + (dx / len) * pad, y: p.y + (dy / len) * pad };
-    });
-    const contractedInnerRingPts = LIPS_OUTER.map((idx, k) => {
-      const p = sculptedOuterLipPts[k];
-      const isCorner = idx === 61 || idx === 291;
-      const isCupidsOrBottomCenter =
-        idx === 37 || idx === 0 || idx === 267 || idx === 84 || idx === 17 || idx === 314;
-      const pull = isCorner ? 0.08 : isCupidsOrBottomCenter ? 0.24 : 0.18;
-      return {
-        x: p.x + (lipCenter.x - p.x) * pull,
-        y: p.y + (lipCenter.y - p.y) * pull,
-      };
-    });
-
-    ctx.save();
-    if ('filter' in ctx) ctx.filter = 'blur(6px)';
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = hexToRgba(tp.lipLinerColor, linerAlpha);
-    ctx.beginPath();
-    traceSmoothLoop(ctx, expandedOuterPts, true);
-    traceSmoothLoop(ctx, contractedInnerRingPts, true);
-    ctx.fill('evenodd');
-
-    // Soft feathered mouth-corner dimension
-    const leftInnerCorner = pt(landmarks, 78, width, height);
-    const rightInnerCorner = pt(landmarks, 308, width, height);
-    const cornerAlpha = clamp(linerAlpha * 0.85, 0.14, 0.42);
-    fillSoftRadialEllipse(
-      ctx,
-      leftCorner.x * 0.64 + leftInnerCorner.x * 0.36,
-      (leftCorner.y + leftInnerCorner.y) * 0.5,
-      lipHalfW * 0.26,
-      lipHeight * 0.32,
-      0.1,
-      tp.lipLinerColor,
-      cornerAlpha,
-      'wide'
-    );
-    fillSoftRadialEllipse(
-      ctx,
-      rightCorner.x * 0.64 + rightInnerCorner.x * 0.36,
-      (rightCorner.y + rightInnerCorner.y) * 0.5,
-      lipHalfW * 0.26,
-      lipHeight * 0.32,
-      -0.1,
-      tp.lipLinerColor,
-      cornerAlpha,
-      'wide'
-    );
-    ctx.restore();
-
-    // STEP C: Translucent Soft-Light + Overlay Center Radial Gradients (keeps lip creases & pores crisp)
     const centerColor = tp.lipCenterColor || tp.lipColor;
-    const centerSoftLight = isSheerCleanGirl
-      ? clamp(0.45 * intensity * z.lips, 0.2, 0.52)
-      : clamp(0.65 * intensity * z.lips, 0.36, 0.72);
-    const centerOverlay = isSheerCleanGirl
-      ? clamp(0.22 * intensity * z.lips, 0.1, 0.28)
-      : clamp(0.35 * intensity * z.lips, 0.18, 0.42);
+    const outerColor = isOmbreCenterLook ? tp.lipColor : tp.lipLinerColor;
 
+    // Translucent viral gradient: multiply (0.45) + source-over (0.28), zero ctx.stroke()
+    const mulAlpha = clamp((isSheerCleanGirl ? 0.3 : 0.45) * intensity * z.lips, 0.16, 0.54);
+    const srcAlpha = clamp((isSheerCleanGirl ? 0.18 : 0.28) * intensity * z.lips, 0.12, 0.38);
+
+    const buildLipRadial = (alpha: number) => {
+      const grad = ctx.createRadialGradient(
+        lipCenter.x,
+        lipCenter.y,
+        lipHeight * 0.06,
+        lipCenter.x,
+        lipCenter.y,
+        lipHalfW * 1.06
+      );
+      if (isOmbreCenterLook) {
+        // Deeper bitten tint in center melting out to softer diffused perimeter
+        grad.addColorStop(0, hexToRgba(centerColor, alpha * 1.15));
+        grad.addColorStop(0.42, hexToRgba(tp.lipColor, alpha * 0.92));
+        grad.addColorStop(0.78, hexToRgba(tp.lipLinerColor, alpha * 0.72));
+        grad.addColorStop(1, hexToRgba(tp.lipLinerColor, alpha * 0.48));
+      } else {
+        // Soft brown/rose-rimmed glam gradient melting smoothly into center lip
+        grad.addColorStop(0, hexToRgba(centerColor, alpha * 0.88));
+        grad.addColorStop(0.55, hexToRgba(tp.lipColor, alpha * 0.95));
+        grad.addColorStop(0.84, hexToRgba(outerColor, alpha * (tier === 'deep' ? 0.72 : 0.95)));
+        grad.addColorStop(1, hexToRgba(outerColor, alpha * (tier === 'deep' ? 0.65 : 0.88)));
+      }
+      return grad;
+    };
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = buildLipRadial(mulAlpha);
+    ctx.fillRect(lipCenter.x - lipHalfW * 1.25, cupidsBow.y - lipHeight * 0.4, lipHalfW * 2.5, lipHeight * 1.8);
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = buildLipRadial(srcAlpha);
+    ctx.fillRect(lipCenter.x - lipHalfW * 1.25, cupidsBow.y - lipHeight * 0.4, lipHalfW * 2.5, lipHeight * 1.8);
+    ctx.restore();
+
+    // Soft center pillow pigment boost for rich dimension without harsh edges
     const upperCenterAnchor = {
       x: (cupidsBow.x + upperSeam.x) * 0.5,
       y: cupidsBow.y * 0.42 + upperSeam.y * 0.58,
@@ -1895,157 +1869,96 @@ export function renderMakeupOnCanvas(
       x: (lipCenter.x + lowerLip.x) * 0.5,
       y: lipCenter.y * 0.54 + lowerLip.y * 0.46,
     };
-
     ctx.save();
-    if ('filter' in ctx) ctx.filter = 'blur(4px)';
-
-    // Soft-light pigment wash across upper and lower center cushions
     ctx.globalCompositeOperation = 'soft-light';
+    const pillowAlpha = clamp((isOmbreCenterLook ? 0.55 : 0.42) * intensity * z.lips, 0.18, 0.62);
     fillSoftRadialEllipse(
       ctx,
       upperCenterAnchor.x,
       upperCenterAnchor.y,
-      lipHalfW * 0.58,
-      lipHeight * 0.26,
-      0,
+      lipHalfW * 0.56,
+      lipHeight * 0.25,
+      rollAngle,
       centerColor,
-      centerSoftLight,
+      pillowAlpha,
       'wide'
     );
     fillSoftRadialEllipse(
       ctx,
       lowerCenterAnchor.x,
       lowerCenterAnchor.y,
-      lipHalfW * 0.64,
-      lipHeight * 0.34,
-      0,
+      lipHalfW * 0.62,
+      lipHeight * 0.32,
+      rollAngle,
       centerColor,
-      centerSoftLight,
-      'wide'
-    );
-
-    // Overlay luminosity & warmth layer without masking underlying lip texture
-    ctx.globalCompositeOperation = 'overlay';
-    fillSoftRadialEllipse(
-      ctx,
-      upperCenterAnchor.x,
-      upperCenterAnchor.y,
-      lipHalfW * 0.52,
-      lipHeight * 0.24,
-      0,
-      centerColor,
-      centerOverlay,
-      'wide'
-    );
-    fillSoftRadialEllipse(
-      ctx,
-      lowerCenterAnchor.x,
-      lowerCenterAnchor.y,
-      lipHalfW * 0.58,
-      lipHeight * 0.3,
-      0,
-      centerColor,
-      centerOverlay,
+      pillowAlpha,
       'wide'
     );
     ctx.restore();
 
-    // STEP D: Photographic Wet Gloss Highlights (blur(3px), screen blend, ~0.55 alpha)
-    if (r.lipGloss >= 0.7) {
+    // Soft feathered mouth-corner contour
+    const leftInnerCorner = pt(landmarks, 78, width, height);
+    const rightInnerCorner = pt(landmarks, 308, width, height);
+    const cornerAlpha = clamp((tier === 'deep' ? 0.24 : 0.34) * intensity * z.lips, 0.12, 0.4);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    fillSoftRadialEllipse(
+      ctx,
+      leftCorner.x * 0.64 + leftInnerCorner.x * 0.36,
+      (leftCorner.y + leftInnerCorner.y) * 0.5,
+      lipHalfW * 0.24,
+      lipHeight * 0.3,
+      rollAngle + 0.1,
+      tp.lipLinerColor,
+      cornerAlpha,
+      'wide'
+    );
+    fillSoftRadialEllipse(
+      ctx,
+      rightCorner.x * 0.64 + rightInnerCorner.x * 0.36,
+      (rightCorner.y + rightInnerCorner.y) * 0.5,
+      lipHalfW * 0.24,
+      lipHeight * 0.3,
+      rollAngle - 0.1,
+      tp.lipLinerColor,
+      cornerAlpha,
+      'wide'
+    );
+    ctx.restore();
+
+    // Two soft radial white gloss specular highlights on the lower lip pad (zero ctx.filter)
+    if (r.lipGloss >= 0.35) {
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      if ('filter' in ctx) ctx.filter = 'blur(3px)';
-      const maxGloss = isRichSkin ? 0.58 : 0.55;
-      const shine = clamp(maxGloss * r.lipGloss * intensity * z.lips, 0.22, maxGloss);
+      const maxGloss = r.lipGloss >= 0.7 ? (isRichSkin ? 0.58 : 0.54) : 0.24;
+      const shine = clamp(maxGloss * r.lipGloss * intensity * z.lips, 0.12, maxGloss);
+      const padCenter = {
+        x: lipCenter.x + (lowerLip.x - lipCenter.x) * 0.46,
+        y: lipCenter.y + (lowerLip.y - lipCenter.y) * 0.46,
+      };
+      const leftPadOff = rotOffset(-lipHalfW * 0.17, 0);
+      const rightPadOff = rotOffset(lipHalfW * 0.17, 0);
 
-      // Curved soft gloss reflection across the lower lip center pad
-      const lowArchPts = [88, 178, 87, 14, 317, 402, 318].map((idx, i) => {
-        const innerP = pt(landmarks, idx, width, height);
-        const outerIdx = [91, 181, 84, 17, 314, 405, 321][i];
-        const outerP = pt(landmarks, outerIdx, width, height);
-        return {
-          x: innerP.x * 0.54 + outerP.x * 0.46,
-          y: innerP.y * 0.54 + outerP.y * 0.46,
-        };
-      });
-
-      drawSoftRibbon(
-        ctx,
-        lowArchPts.slice(1, 6),
-        lipHalfW * 0.15,
-        lipHeight * 0.13,
-        tp.lipGlossTint,
-        shine * 0.86,
-        'wide'
-      );
-
-      // Soft warm-ivory specular pillow bounce on center pad of lower lip
-      const lowerPadY = lipCenter.y + (lowerLip.y - lipCenter.y) * 0.46;
       fillSoftRadialEllipse(
         ctx,
-        lipCenter.x - lipHalfW * 0.16,
-        lowerPadY,
-        lipHalfW * 0.2,
-        lipHeight * 0.12,
-        -0.08,
+        padCenter.x + leftPadOff.x,
+        padCenter.y + leftPadOff.y,
+        lipHalfW * 0.21,
+        lipHeight * 0.125,
+        rollAngle - 0.08,
         '#FFFDF9',
-        shine * 0.78,
+        shine * 0.85,
         'wide'
       );
       fillSoftRadialEllipse(
         ctx,
-        lipCenter.x + lipHalfW * 0.16,
-        lowerPadY,
-        lipHalfW * 0.2,
-        lipHeight * 0.12,
-        0.08,
+        padCenter.x + rightPadOff.x,
+        padCenter.y + rightPadOff.y,
+        lipHalfW * 0.21,
+        lipHeight * 0.125,
+        rollAngle + 0.08,
         '#FFFDF9',
-        shine * 0.74,
-        'wide'
-      );
-
-      // Soft Cupid's bow ridge reflection
-      const leftPeak = pt(landmarks, 37, width, height);
-      const rightPeak = pt(landmarks, 267, width, height);
-      fillSoftRadialEllipse(
-        ctx,
-        leftPeak.x,
-        leftPeak.y + lipHeight * 0.13,
-        lipHalfW * 0.14,
-        lipHeight * 0.085,
-        -0.16,
-        '#FFFDF9',
-        shine * 0.65,
-        'wide'
-      );
-      fillSoftRadialEllipse(
-        ctx,
-        rightPeak.x,
-        rightPeak.y + lipHeight * 0.13,
-        lipHalfW * 0.14,
-        lipHeight * 0.085,
-        0.16,
-        '#FFFDF9',
-        shine * 0.65,
-        'wide'
-      );
-      ctx.restore();
-    } else if (r.lipGloss > 0.1) {
-      // Soft satin-velvet cushion reflection without vinyl glare
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      if ('filter' in ctx) ctx.filter = 'blur(3.5px)';
-      const satinAlpha = clamp(0.2 * intensity * z.lips, 0.08, 0.24);
-      const lowerMoundY = lipCenter.y + (lowerLip.y - lipCenter.y) * 0.45;
-      fillSoftRadialEllipse(
-        ctx,
-        lipCenter.x,
-        lowerMoundY,
-        lipHalfW * 0.4,
-        lipHeight * 0.15,
-        0,
-        tp.lipGlossTint,
-        satinAlpha,
+        shine * 0.8,
         'wide'
       );
       ctx.restore();
