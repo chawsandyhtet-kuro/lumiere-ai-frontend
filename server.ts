@@ -56,23 +56,286 @@ const LOOK_CATALOG_SUMMARY = `
 12. y2k_frost ("Y2K Frosted Chrome", Bold & Editorial): Cool silver-lilac shimmer lid, sculpted cool-taupe contour, spiky lashes, frosted rose-brown lip gloss.
 `.trim();
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\b(503|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand|try again/i.test(msg);
+}
+
+function shouldFallbackModel(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    isRetryableGeminiError(err) ||
+    /\b404\b|NOT_FOUND|not found|unsupported|deprecated/i.test(msg)
+  );
+}
+
+async function generateWithResilience(
+  ai: GoogleGenAI,
+  request: {
+    contents: string;
+    systemInstruction: string;
+    responseSchema: Record<string, unknown>;
+  }
+) {
+  const candidates: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-2.5-flash' },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ];
+
+  let lastErr: unknown;
+  for (const candidate of candidates) {
+    const retryDelays = [800, 1600];
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          model: candidate.model,
+          contents: request.contents,
+          config: {
+            ...(candidate.thinkingLevel
+              ? { thinkingConfig: { thinkingLevel: candidate.thinkingLevel } }
+              : {}),
+            systemInstruction: request.systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: request.responseSchema,
+          },
+        });
+      } catch (err) {
+        lastErr = err;
+        if (isRetryableGeminiError(err) && attempt < retryDelays.length) {
+          await sleep(retryDelays[attempt]);
+          continue;
+        }
+        if (shouldFallbackModel(err)) {
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Studio stylist is temporarily busy.');
+}
+
+interface LocalCustomLook {
+  name: string;
+  lipLinerHex: string;
+  lipFillHex: string;
+  lipFinish: 'glossy' | 'velvet';
+  blushHex: string;
+  blushPlacement: 'cheekbones' | 'under-eye-igari' | 'sun-kissed-nose';
+  bronzerHex: string;
+  shadowHex: string;
+  lashStyle: 'wispy' | 'douyin-spikes' | 'siren-wing';
+}
+
+function buildLocalStylistFallback(
+  message: string,
+  scanContext: { faceShape?: string; undertone?: string; skinToneLabel?: string }
+) {
+  const q = message.toLowerCase();
+  const faceNote = scanContext.faceShape ? ` for your ${scanContext.faceShape} proportions` : '';
+  const toneNote = scanContext.undertone ? ` and ${scanContext.undertone} undertone` : '';
+  const wantsMatte = /\b(matte|velvet|blur|blurred|suede|powder)\b/.test(q);
+  const wantsGloss = /\b(gloss|glossy|jelly|glass|dewy|balm|oil|shiny|wet)\b/.test(q);
+  const lipFinish: 'glossy' | 'velvet' = wantsMatte && !wantsGloss ? 'velvet' : 'glossy';
+
+  let recommendedLookKey: (typeof VALID_LOOK_KEYS)[number] = 'soft_glam';
+  let customLook: LocalCustomLook = {
+    name: 'Bespoke Editorial Glow',
+    lipLinerHex: '#592A22',
+    lipFillHex: '#B6635E',
+    lipFinish,
+    blushHex: '#D87279',
+    blushPlacement: 'cheekbones',
+    bronzerHex: '#945B3B',
+    shadowHex: '#7A4F3E',
+    lashStyle: 'wispy',
+  };
+  let reply = `I curated a custom editorial look${faceNote}${toneNote} featuring soft terracotta-rose cheeks, defined lash clusters, and a blended lip combo.`;
+  let placementTip = 'Sweep blush upward toward the temple and press the center lip shade into a blurred edge.';
+
+  if (/\b(burmese|myanmar|thanaka|yangon|mandalay)\b/.test(q)) {
+    recommendedLookKey = 'thai_glam';
+    customLook = {
+      name: 'Burmese Thanaka Sunlit Glam',
+      lipLinerHex: '#5E2421',
+      lipFillHex: '#9C383B',
+      lipFinish: wantsMatte ? 'velvet' : 'glossy',
+      blushHex: '#C95D5B',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#A66A38',
+      shadowHex: '#B87A42',
+      lashStyle: 'wispy',
+    };
+    reply = `Warm golden-tan thanaka radiance pairs effortlessly${faceNote}${toneNote} with terracotta-rose blush, rich espresso tightline lashes, and a glossy brick-berry lip combo.`;
+    placementTip = 'Press warm golden-tan bronze lightly over cheekbones and bridge, then blur espresso liner at the outer corners.';
+  } else if (/\b(thai|bangkok|bkk|sawadee|bridal)\b/.test(q)) {
+    recommendedLookKey = 'thai_glam';
+    customLook = {
+      name: 'Bangkok Editorial Sunset',
+      lipLinerHex: '#63291F',
+      lipFillHex: '#BE5B4F',
+      lipFinish,
+      blushHex: '#D46E5A',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#9B5B35',
+      shadowHex: '#844F34',
+      lashStyle: 'wispy',
+    };
+    reply = `This warm Thai editorial palette${faceNote}${toneNote} sculpts the cheekbones with toasted terracotta warmth, lifted wispy lashes, and a sunset coral lip melt.`;
+    placementTip = 'Angle bronzer upward from the tragus toward the outer cheekbone and flare longest lashes at the outer third.';
+  } else if (/\b(douyin|manga|cbeauty|sugarplum|aegyo)\b/.test(q)) {
+    recommendedLookKey = 'douyin';
+    customLook = {
+      name: 'Douyin Petal Shimmer',
+      lipLinerHex: '#6E273B',
+      lipFillHex: '#C75873',
+      lipFinish: 'glossy',
+      blushHex: '#E06E8B',
+      blushPlacement: 'under-eye-igari',
+      bronzerHex: '#946251',
+      shadowHex: '#C98A99',
+      lashStyle: 'douyin-spikes',
+    };
+    reply = `A luminous Douyin look${faceNote} highlights the under-eye apples with watercolor petal blush, spiky manga clusters, and a bitten rose-berry jelly lip.`;
+    placementTip = 'Dab blush across the upper cheek apples and nose tip, then focus deeper berry tint inside the center seam.';
+  } else if (/\b(90s|supermodel|cindy|naomi|mocha|espresso|brown)\b/.test(q)) {
+    recommendedLookKey = 'latte';
+    customLook = {
+      name: '90s Supermodel Mocha',
+      lipLinerHex: '#422019',
+      lipFillHex: '#A06253',
+      lipFinish: wantsGloss ? 'glossy' : 'velvet',
+      blushHex: '#C27462',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#8A5236',
+      shadowHex: '#684336',
+      lashStyle: 'wispy',
+    };
+    reply = `Inspired by 90s runway glam${faceNote}${toneNote}, this palette pairs sculpted cocoa-brown contour and warm latte eyeshadow with a soft blurred mocha lip combo.`;
+    placementTip = 'Blend espresso lip liner slightly inward at the mouth corners to create a pillowy 90s supermodel ombré.';
+  } else if (/\b(cherry|cola|oxblood|wine|burgundy|bitten)\b/.test(q)) {
+    recommendedLookKey = 'cherry_cola';
+    customLook = {
+      name: 'Cherry Cola Vinyl',
+      lipLinerHex: '#3D1519',
+      lipFillHex: '#871F31',
+      lipFinish,
+      blushHex: '#C2515E',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#8E5338',
+      shadowHex: '#6B3B3A',
+      lashStyle: 'wispy',
+    };
+    reply = `This Cherry Cola glaze${faceNote}${toneNote} melts deep espresso liner into translucent oxblood-cherry pigment and plush glass shine.`;
+    placementTip = 'Keep eyes soft with tightlined espresso lashes so the stained cherry-berry lip stays the focal point.';
+  } else if (/\b(siren|fox|cat|office|night|smoky|goth|dark|vampy)\b/.test(q)) {
+    recommendedLookKey = 'siren';
+    customLook = {
+      name: 'Smoky Fox Siren',
+      lipLinerHex: '#381520',
+      lipFillHex: '#7A273B',
+      lipFinish: wantsGloss ? 'glossy' : 'velvet',
+      blushHex: '#B85C6E',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#7F5243',
+      shadowHex: '#4D3639',
+      lashStyle: 'siren-wing',
+    };
+    reply = `Sleek siren-wing lashes and smoky charcoal-espresso outer shading elongate your gaze${faceNote}, balanced by cool taupe sculpt and plum-berry lips.`;
+    placementTip = 'Extend liner horizontally from the outer corner and sweep contour toward the upper temple.';
+  } else if (/\b(clean|minimal|natural|everyday|dewy|glass)\b/.test(q)) {
+    recommendedLookKey = 'clean_girl';
+    customLook = {
+      name: 'Glass Skin Dewy Glow',
+      lipLinerHex: '#7B4C43',
+      lipFillHex: '#C98578',
+      lipFinish: 'glossy',
+      blushHex: '#DE8885',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#9C694B',
+      shadowHex: '#A67C68',
+      lashStyle: 'wispy',
+    };
+    reply = `An effortless everyday glass-skin glow${faceNote}${toneNote} with whisper-soft bronzer, delicate outer lashes, and sheer peach-rose lip oil.`;
+    placementTip = 'Keep pigment concentrated high on the cheekbones and sheer out the lip tint with a soft gloss center.';
+  } else if (/\b(latte|caramel|toffee|gold|golden|bronze|warm)\b/.test(q)) {
+    recommendedLookKey = 'latte';
+    customLook = {
+      name: 'Golden Honey Latte',
+      lipLinerHex: '#592B1E',
+      lipFillHex: '#B8694C',
+      lipFinish,
+      blushHex: '#D1765A',
+      blushPlacement: 'sun-kissed-nose',
+      bronzerHex: '#9B5D36',
+      shadowHex: '#A16C3F',
+      lashStyle: 'wispy',
+    };
+    reply = `Warm sunlit gold and caramel tones${faceNote}${toneNote} bring out golden radiance across lids, cheeks, and toasted terracotta lips.`;
+    placementTip = 'Dust golden bronze softly across the nose bridge and outer orbital bone for seamless sunlit warmth.';
+  } else if (/\b(strawberry|berry|igari|flush|sunlit|peach|coral|rose|pink)\b/.test(q)) {
+    recommendedLookKey = q.includes('igari') ? 'igari_blush' : 'strawberry';
+    const isBerry = /\b(berry|strawberry)\b/.test(q);
+    customLook = {
+      name: isBerry ? 'Sunlit Berry Flush' : 'Soft Rosewater Flush',
+      lipLinerHex: isBerry ? '#682236' : '#733845',
+      lipFillHex: isBerry ? '#BE4766' : '#D17386',
+      lipFinish,
+      blushHex: isBerry ? '#D45672' : '#E37C8E',
+      blushPlacement: q.includes('igari') ? 'under-eye-igari' : 'sun-kissed-nose',
+      bronzerHex: '#966248',
+      shadowHex: '#AD6F7A',
+      lashStyle: q.includes('igari') ? 'douyin-spikes' : 'wispy',
+    };
+    reply = `A fresh berry-rose watercolor flush${faceNote}${toneNote} sweeps across the upper cheeks and nose bridge with juicy ${lipFinish} lips.`;
+    placementTip = 'Tap blush slightly higher on the malar cheek pad and carry a light whisper across the nose tip.';
+  } else if (/\b(frost|icy|y2k|silver|lilac|chrome|cool)\b/.test(q)) {
+    recommendedLookKey = 'y2k_frost';
+    customLook = {
+      name: 'Frosted Sugarplum Chrome',
+      lipLinerHex: '#5E3848',
+      lipFillHex: '#B67A92',
+      lipFinish: 'glossy',
+      blushHex: '#D684A4',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#84656E',
+      shadowHex: '#9A88A8',
+      lashStyle: 'douyin-spikes',
+    };
+    reply = `Cool sugarplum-silver shimmer and frosted rose-mauve gloss brighten the eyes and lips${faceNote} with soft cool-toned cheekbone sculpt.`;
+    placementTip = 'Tap frosted pearl shimmer right onto the inner corner and center lid while keeping liner crisp.';
+  }
+
+  return {
+    reply,
+    recommendedLookKey,
+    recommendedLookName: customLook.name,
+    placementTip,
+    isCustomLook: true,
+    customLook,
+  };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
   app.post('/api/stylist', async (req, res) => {
+    const body = req.body ?? {};
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
+      res.status(400).json({ error: 'Please enter a question for the LUMIÈRE Stylist.' });
+      return;
+    }
+
+    const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+    const activeLook = typeof body.activeLook === 'string' ? body.activeLook : 'clean_girl';
+    const scanContext = body.scanContext && typeof body.scanContext === 'object' ? body.scanContext : {};
+
     try {
-      const body = req.body ?? {};
-      const message = typeof body.message === 'string' ? body.message.trim() : '';
-      if (!message) {
-        res.status(400).json({ error: 'Please enter a question for the LUMIÈRE Stylist.' });
-        return;
-      }
-
-      const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
-      const activeLook = typeof body.activeLook === 'string' ? body.activeLook : 'clean_girl';
-      const scanContext = body.scanContext && typeof body.scanContext === 'object' ? body.scanContext : {};
-
       const contextLines = [
         `Active Mirror Look Key: ${activeLook}`,
         scanContext.faceShape ? `Scanned Face Shape: ${scanContext.faceShape}` : null,
@@ -91,14 +354,11 @@ async function startServer() {
         .join('\n');
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
+      const response = await generateWithResilience(ai, {
         contents: `Client Profile & Studio State:\n${contextLines || 'No face scan run yet — personalize gently based on their question and selected studio depth.'}\n\n${
           transcript ? `Recent conversation:\n${transcript}\n\n` : ''
         }Client Message: ${message}`,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          systemInstruction: `You are LUMIÈRE Stylist, a luxury editorial makeup artist and beauty concierge inside the LUMIÈRE.AI virtual studio.
+        systemInstruction: `You are LUMIÈRE Stylist, a luxury editorial makeup artist and beauty concierge inside the LUMIÈRE.AI virtual studio.
 Available 12 signature studio looks (always choose the closest anchor key from these exact IDs for recommendedLookKey):
 ${LOOK_CATALOG_SUMMARY}
 
@@ -106,61 +366,59 @@ Rules:
 - Keep replies warm, concise, and tailored (2–4 crisp sentences). Never mention AI models, prompts, code, or backend systems.
 - Always reference the user's face shape, undertone, color season, or skin depth when provided so the advice feels bespoke.
 - Include one practical placement tip (for bronzer, cluster lashes, liner angle, or blush).
-- Decide whether one of the 12 signature studio looks is a direct match (isCustomLook: false) OR if the user is asking for a vibe, era, color story, or hybrid aesthetic outside the 12 presets—such as "90s Supermodel", "Office Siren", "Thai Bridal Glam", "Coquette Balletcore", "Peach Fuzz", "Goth Grunge", or custom shade tweaks—in which case set isCustomLook: true and design a tailored bespoke palette in customLook!
+- Decide whether one of the 12 signature studio looks is a direct match (isCustomLook: false) OR if the user is asking for a vibe, era, color story, or hybrid aesthetic outside the 12 presets—such as "90s Supermodel", "Office Siren", "Burmese Girl / Thanaka Glam", "Thai Bridal Glam", "Coquette Balletcore", "Peach Fuzz", "Goth Grunge", or custom shade tweaks—in which case set isCustomLook: true and design a tailored bespoke palette in customLook!
 - Even when isCustomLook is false, still fill customLook with harmonious hex codes matching recommendedLookKey so the schema is always complete.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: {
-                type: Type.STRING,
-                description: 'Concise, luxury editorial stylist answer (2-4 sentences).',
-              },
-              recommendedLookKey: {
-                type: Type.STRING,
-                description: `Closest anchor look key from: ${VALID_LOOK_KEYS.join(', ')}`,
-              },
-              recommendedLookName: {
-                type: Type.STRING,
-                description: 'Human-readable display title of the recommended or custom look.',
-              },
-              placementTip: {
-                type: Type.STRING,
-                description: 'One short actionable application tip tailored to the client.',
-              },
-              isCustomLook: {
-                type: Type.BOOLEAN,
-                description: 'True when creating a bespoke custom AI look tailored outside the 12 presets; false when directly matching one of the 12 signature presets.',
-              },
-              customLook: {
-                type: Type.OBJECT,
-                description: 'Custom pigment & placement spec to render directly onto the user face in the live mirror.',
-                properties: {
-                  name: { type: Type.STRING, description: 'Editorial name of the bespoke look, e.g. "90s Supermodel Matte".' },
-                  lipLinerHex: { type: Type.STRING, description: 'Strict 6-digit hex color for outer lip liner, e.g. "#4A241D".' },
-                  lipFillHex: { type: Type.STRING, description: 'Strict 6-digit hex color for inner lip pigment, e.g. "#A65E53".' },
-                  lipFinish: { type: Type.STRING, description: 'Exact value: "glossy" or "velvet".' },
-                  blushHex: { type: Type.STRING, description: 'Strict 6-digit hex color for cheek blush, e.g. "#D16B7A".' },
-                  blushPlacement: { type: Type.STRING, description: 'Exact value: "cheekbones", "under-eye-igari", or "sun-kissed-nose".' },
-                  bronzerHex: { type: Type.STRING, description: 'Strict 6-digit hex color for bronzer & contour, e.g. "#8A5032".' },
-                  shadowHex: { type: Type.STRING, description: 'Strict 6-digit hex color for eyeshadow lid/crease, e.g. "#6E4438".' },
-                  lashStyle: { type: Type.STRING, description: 'Exact value: "wispy", "douyin-spikes", or "siren-wing".' },
-                },
-                required: [
-                  'name',
-                  'lipLinerHex',
-                  'lipFillHex',
-                  'lipFinish',
-                  'blushHex',
-                  'blushPlacement',
-                  'bronzerHex',
-                  'shadowHex',
-                  'lashStyle',
-                ],
-              },
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            reply: {
+              type: Type.STRING,
+              description: 'Concise, luxury editorial stylist answer (2-4 sentences).',
             },
-            required: ['reply', 'recommendedLookKey', 'recommendedLookName', 'placementTip', 'isCustomLook', 'customLook'],
+            recommendedLookKey: {
+              type: Type.STRING,
+              description: `Closest anchor look key from: ${VALID_LOOK_KEYS.join(', ')}`,
+            },
+            recommendedLookName: {
+              type: Type.STRING,
+              description: 'Human-readable display title of the recommended or custom look.',
+            },
+            placementTip: {
+              type: Type.STRING,
+              description: 'One short actionable application tip tailored to the client.',
+            },
+            isCustomLook: {
+              type: Type.BOOLEAN,
+              description: 'True when creating a bespoke custom AI look tailored outside the 12 presets; false when directly matching one of the 12 signature presets.',
+            },
+            customLook: {
+              type: Type.OBJECT,
+              description: 'Custom pigment & placement spec to render directly onto the user face in the live mirror.',
+              properties: {
+                name: { type: Type.STRING, description: 'Editorial name of the bespoke look, e.g. "90s Supermodel Matte".' },
+                lipLinerHex: { type: Type.STRING, description: 'Strict 6-digit hex color for outer lip liner, e.g. "#4A241D".' },
+                lipFillHex: { type: Type.STRING, description: 'Strict 6-digit hex color for inner lip pigment, e.g. "#A65E53".' },
+                lipFinish: { type: Type.STRING, description: 'Exact value: "glossy" or "velvet".' },
+                blushHex: { type: Type.STRING, description: 'Strict 6-digit hex color for cheek blush, e.g. "#D16B7A".' },
+                blushPlacement: { type: Type.STRING, description: 'Exact value: "cheekbones", "under-eye-igari", or "sun-kissed-nose".' },
+                bronzerHex: { type: Type.STRING, description: 'Strict 6-digit hex color for bronzer & contour, e.g. "#8A5032".' },
+                shadowHex: { type: Type.STRING, description: 'Strict 6-digit hex color for eyeshadow lid/crease, e.g. "#6E4438".' },
+                lashStyle: { type: Type.STRING, description: 'Exact value: "wispy", "douyin-spikes", or "siren-wing".' },
+              },
+              required: [
+                'name',
+                'lipLinerHex',
+                'lipFillHex',
+                'lipFinish',
+                'blushHex',
+                'blushPlacement',
+                'bronzerHex',
+                'shadowHex',
+                'lashStyle',
+              ],
+            },
           },
+          required: ['reply', 'recommendedLookKey', 'recommendedLookName', 'placementTip', 'isCustomLook', 'customLook'],
         },
       });
 
@@ -179,8 +437,9 @@ Rules:
         customLook: parsed.customLook || null,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to reach LUMIÈRE Stylist right now.';
-      res.status(500).json({ error: msg });
+      // Never dump raw 503/JSON error payloads to UI; provide tailored keyword-calibrated palette fallback
+      console.warn('Stylist fallback activated:', err instanceof Error ? err.message : err);
+      res.json(buildLocalStylistFallback(message, scanContext));
     }
   });
 

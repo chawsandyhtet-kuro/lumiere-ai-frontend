@@ -355,7 +355,7 @@ export function VanityKitView({
             <p className="text-xs font-semibold text-[#1E1B1C] mb-2">
               Skin Tone Depth: <span className="text-[#D16B8A]">{skinTone.label}</span>
             </p>
-            <div className="flex items-center gap-2.5 pt-1">
+            <div className="flex items-center gap-0.5 sm:gap-1.5 pt-1">
               {MODEL_SKIN_TONES.map((tone) => {
                 const isActive = tone.id === selectedSkinToneId;
                 return (
@@ -365,13 +365,17 @@ export function VanityKitView({
                     onClick={() => onSelectSkinTone(tone.id)}
                     title={tone.label}
                     aria-label={`Select ${tone.label}`}
-                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
-                      isActive
-                        ? 'border-[#D16B8A] scale-110 ring-2 ring-[#D16B8A]/30'
-                        : 'border-white shadow-xs hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: tone.swatchHex }}
-                  />
+                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-full cursor-pointer"
+                  >
+                    <span
+                      className={`w-8 h-8 rounded-full border-2 transition-transform block ${
+                        isActive
+                          ? 'border-[#D16B8A] scale-110 ring-2 ring-[#D16B8A]/30'
+                          : 'border-white shadow-xs hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: tone.swatchHex }}
+                    />
+                  </button>
                 );
               })}
             </div>
@@ -419,7 +423,7 @@ export function VanityKitView({
                     key={s}
                     type="button"
                     onClick={() => setStore(s)}
-                    className={`px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] md:min-h-0 px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                       active
                         ? 'bg-[#D16B8A] text-white shadow-xs'
                         : 'bg-[#FAF7F8] text-[#665E61] hover:bg-[#F8EBEF] hover:text-[#1E1B1C]'
@@ -681,7 +685,7 @@ export function VanityKitView({
                       <button
                         type="button"
                         onClick={() => toggleManualOwnedStep(step)}
-                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        className={`min-h-[44px] md:min-h-0 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                           ownedStep
                             ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
                             : 'bg-[#F8EBEF] text-[#BC5877] hover:bg-[#D16B8A] hover:text-white'
@@ -693,7 +697,7 @@ export function VanityKitView({
 
                     <div className="flex items-center gap-2">
                       {ownedStep ? (
-                        <span className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-600/15 text-xs font-semibold whitespace-nowrap">
+                        <span className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-600/15 text-xs font-semibold whitespace-nowrap">
                           <Check className="w-3.5 h-3.5 shrink-0" />
                           <span>Using Your Own Item</span>
                         </span>
@@ -702,7 +706,7 @@ export function VanityKitView({
                           href={storeUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-[#FAF7F8] hover:bg-[#1E1B1C] text-[#1E1B1C] hover:text-white border border-[#1E1B1C]/10 text-xs font-semibold transition-colors whitespace-nowrap"
+                          className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-[#FAF7F8] hover:bg-[#1E1B1C] text-[#1E1B1C] hover:text-white border border-[#1E1B1C]/10 text-xs font-semibold transition-colors whitespace-nowrap"
                         >
                           <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">Search on {stepStore}</span>
@@ -715,7 +719,7 @@ export function VanityKitView({
                         onClick={() => handleSwapStep(step)}
                         disabled={swappingStep !== null || loading}
                         title="Swap this item for another pick"
-                        className="inline-flex items-center gap-1 px-3 py-2.5 rounded-full bg-white hover:bg-[#F8EBEF] border border-[#1E1B1C]/10 text-[11px] font-semibold text-[#665E61] hover:text-[#BC5877] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                        className="min-h-[44px] inline-flex items-center gap-1 px-3 py-2.5 rounded-full bg-white hover:bg-[#F8EBEF] border border-[#1E1B1C]/10 text-[11px] font-semibold text-[#665E61] hover:text-[#BC5877] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <RefreshCw className={`w-3 h-3 ${isSwappingThis ? 'animate-spin text-[#D16B8A]' : ''}`} />
                         <span>{isSwappingThis ? 'Swapping' : 'Swap Item'}</span>

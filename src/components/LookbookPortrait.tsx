@@ -69,16 +69,28 @@ export function LookbookPortrait({
         setLandmarksBySrc((prev) => (prev[src] ? prev : { ...prev, [src]: cached }));
         return;
       }
-      try {
-        const landmarker = await getSharedImageFaceLandmarker();
+      const runDetect = async (forceCpu: boolean) => {
+        const landmarker = await getSharedImageFaceLandmarker(forceCpu);
         const result = landmarker.detect(img);
-        const lm = result.faceLandmarks?.[0];
+        return result.faceLandmarks?.[0] || null;
+      };
+      try {
+        let lm = await runDetect(false);
+        if (!lm) lm = await runDetect(true);
         if (lm) {
           portraitLandmarksCache.set(src, lm);
           setLandmarksBySrc((prev) => ({ ...prev, [src]: lm }));
         }
       } catch {
-        // Fallback anatomical landmarks keep makeup visible immediately even offline
+        try {
+          const lmCpu = await runDetect(true);
+          if (lmCpu) {
+            portraitLandmarksCache.set(src, lmCpu);
+            setLandmarksBySrc((prev) => ({ ...prev, [src]: lmCpu }));
+          }
+        } catch {
+          // Fallback anatomical landmarks keep makeup visible immediately even offline
+        }
       }
     },
     []
@@ -304,7 +316,7 @@ export function LookbookPortrait({
             <button
               type="button"
               onClick={() => setSplitActive((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 splitActive
                   ? 'bg-[#BE2E5B] text-white'
                   : 'bg-[#181517]/85 hover:bg-[#181517] text-white'
@@ -319,7 +331,7 @@ export function LookbookPortrait({
               onClick={handleSaveSnapshot}
               title="Save Look Snapshot"
               aria-label="Save Look Snapshot"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-white/90 hover:bg-white text-[#181517] shadow-sm transition-colors shrink-0"
+              className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 rounded-full bg-white/90 hover:bg-white text-[#181517] shadow-sm transition-colors shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
             </button>

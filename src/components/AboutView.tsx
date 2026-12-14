@@ -239,7 +239,7 @@ export function AboutView({ onLaunchStudio }: AboutViewProps) {
                     type="button"
                     onClick={() => setActiveZone(zone)}
                     style={{ left: `${zone.xPercent}%`, top: `${zone.yPercent}%` }}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all whitespace-nowrap shadow-xs ${
+                    className={`min-h-[44px] sm:min-h-0 absolute -translate-x-1/2 -translate-y-1/2 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all whitespace-nowrap shadow-xs cursor-pointer ${
                       isActive
                         ? 'bg-[#D16B8A] text-white scale-105'
                         : 'bg-white/95 text-[#1E1B1C] border border-[#1E1B1C]/12 hover:border-[#D16B8A]'

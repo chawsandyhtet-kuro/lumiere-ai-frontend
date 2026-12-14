@@ -152,7 +152,7 @@ export function HomeView({
   return (
     <div className="w-full relative overflow-hidden bg-[#FAF7F5]">
       {/* SECTION 1: FULL-VIEWPORT EDITORIAL SPLIT HERO (100dvh) + PINNED BOTTOM MARQUEE */}
-      <section className="relative min-h-[calc(100dvh-48px)] md:min-h-[calc(100dvh-72px)] flex flex-col justify-between editorial-dot-grid overflow-hidden">
+      <section className="relative min-h-[calc(100dvh-56px)] md:min-h-[calc(100dvh-72px)] flex flex-col justify-between editorial-dot-grid overflow-hidden">
         {/* Soft Rose-Berry & Warm Champagne Radial Ambient Glows */}
         <div
           aria-hidden="true"
@@ -190,7 +190,7 @@ export function HomeView({
                     key={preset.key}
                     type="button"
                     onClick={() => onSelectLook(preset.key)}
-                    className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[44px] px-3.5 py-2 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isSelected
                         ? 'bg-[#181517] text-white'
                         : 'bg-white/85 text-[#665E61] border border-[#181517]/10'
@@ -471,7 +471,7 @@ export function HomeView({
                         onSelectLook(card.key);
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
-                      className={`text-[11px] font-semibold px-2.5 py-1 rounded-full transition-colors ${
+                      className={`min-h-[44px] md:min-h-0 text-[11px] font-semibold px-3 py-1 rounded-full transition-colors cursor-pointer ${
                         isHeroActive
                           ? 'bg-[#F8EBEF] text-[#BE2E5B]'
                           : 'bg-[#FAF7F5] text-[#665E61] hover:text-[#181517]'
@@ -508,7 +508,7 @@ export function HomeView({
                 <button
                   type="button"
                   onClick={() => onEnterStudio(card.key)}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#181517] group-hover:bg-[#BE2E5B] text-white text-xs font-semibold px-5 py-3 transition-colors"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-full bg-[#181517] group-hover:bg-[#BE2E5B] text-white text-xs font-semibold px-5 py-3 transition-colors cursor-pointer"
                 >
                   <span>Try Look →</span>
                 </button>

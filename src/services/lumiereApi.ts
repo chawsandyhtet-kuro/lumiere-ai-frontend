@@ -107,11 +107,11 @@ export async function analyzeFaceWithBackend(fileBlob: Blob): Promise<FaceAnalys
     });
 
     if (!res.ok) {
-      let detail = `Studio engine returned status ${res.status}.`;
+      let detail = `Studio engine returned status ${res.status}. Please try again in a moment.`;
       try {
         const errJson = await res.json();
-        if (errJson?.detail) {
-          detail = typeof errJson.detail === 'string' ? errJson.detail : JSON.stringify(errJson.detail);
+        if (typeof errJson?.detail === 'string' && !errJson.detail.trim().startsWith('{')) {
+          detail = errJson.detail;
         }
       } catch {
         // ignore JSON parse error
@@ -153,11 +153,11 @@ export async function renderHdStudioLook(fileBlob: Blob, lookKey: LookKey): Prom
     );
 
     if (!res.ok) {
-      let detail = `HD render returned status ${res.status}.`;
+      let detail = `HD render returned status ${res.status}. Please try again in a moment.`;
       try {
         const errJson = await res.json();
-        if (errJson?.detail) {
-          detail = typeof errJson.detail === 'string' ? errJson.detail : JSON.stringify(errJson.detail);
+        if (typeof errJson?.detail === 'string' && !errJson.detail.trim().startsWith('{')) {
+          detail = errJson.detail;
         }
       } catch {
         // ignore
@@ -230,6 +230,219 @@ function normalizeCustomLook(raw: unknown): CustomAiLook | null {
   };
 }
 
+function buildClientLocalStylistFallback(
+  message: string,
+  scanContext: { faceShape?: string; undertone?: string; skinToneLabel?: string }
+): StylistChatResponse {
+  const q = message.toLowerCase();
+  const faceNote = scanContext.faceShape ? ` for your ${scanContext.faceShape} proportions` : '';
+  const toneNote = scanContext.undertone ? ` and ${scanContext.undertone} undertone` : '';
+  const wantsMatte = /\b(matte|velvet|blur|blurred|suede|powder)\b/.test(q);
+  const wantsGloss = /\b(gloss|glossy|jelly|glass|dewy|balm|oil|shiny|wet)\b/.test(q);
+  const lipFinish: CustomAiLook['lipFinish'] = wantsMatte && !wantsGloss ? 'velvet' : 'glossy';
+
+  if (/\b(burmese|myanmar|thanaka|yangon|mandalay)\b/.test(q)) {
+    return {
+      reply: `Warm golden-tan thanaka radiance pairs effortlessly${faceNote}${toneNote} with terracotta-rose blush, espresso tightline lashes, and a glossy brick-berry lip combo.`,
+      recommendedLookKey: 'thai_glam',
+      recommendedLookName: 'Burmese Thanaka Sunlit Glam',
+      placementTip: 'Warm golden-tan bronze high on the cheekbones with brick-berry tint blurred into the center seam.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Burmese Thanaka Sunlit Glam',
+        lipLinerHex: '#5E2421',
+        lipFillHex: '#9C383B',
+        lipFinish: wantsMatte ? 'velvet' : 'glossy',
+        blushHex: '#C95D5B',
+        blushPlacement: 'cheekbones',
+        bronzerHex: '#A66A38',
+        shadowHex: '#B87A42',
+        lashStyle: 'wispy',
+      },
+    };
+  }
+  if (/\b(thai|bangkok|bkk|bridal)\b/.test(q)) {
+    return {
+      reply: `A lifted Thai editorial palette${faceNote}${toneNote} sculpts cheekbones with toasted terracotta warmth, wispy flare lashes, and sunset coral lips.`,
+      recommendedLookKey: 'thai_glam',
+      recommendedLookName: 'Bangkok Editorial Sunset',
+      placementTip: 'Sweep terracotta bronzer upward toward the temples and press toasted coral gloss at the center.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Bangkok Editorial Sunset',
+        lipLinerHex: '#63291F',
+        lipFillHex: '#BE5B4F',
+        lipFinish,
+        blushHex: '#D46E5A',
+        blushPlacement: 'cheekbones',
+        bronzerHex: '#9B5B35',
+        shadowHex: '#844F34',
+        lashStyle: 'wispy',
+      },
+    };
+  }
+  if (/\b(douyin|manga|sugarplum|aegyo)\b/.test(q)) {
+    return {
+      reply: `A luminous Douyin finish${faceNote} lifts under-eye cheeks with watercolor petal blush, spiky manga clusters, and a bitten rose-berry jelly lip.`,
+      recommendedLookKey: 'douyin',
+      recommendedLookName: 'Douyin Petal Shimmer',
+      placementTip: 'Keep blush concentrated under the orbital bone and deepen the inner lip center.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Douyin Petal Shimmer',
+        lipLinerHex: '#6E273B',
+        lipFillHex: '#C75873',
+        lipFinish: 'glossy',
+        blushHex: '#E06E8B',
+        blushPlacement: 'under-eye-igari',
+        bronzerHex: '#946251',
+        shadowHex: '#C98A99',
+        lashStyle: 'douyin-spikes',
+      },
+    };
+  }
+  if (/\b(90s|supermodel|mocha|espresso|brown)\b/.test(q)) {
+    return {
+      reply: `Channeling 90s runway glam${faceNote}${toneNote}, this palette pairs sculpted cocoa contour with a soft-blurred mocha lip combo.`,
+      recommendedLookKey: 'latte',
+      recommendedLookName: '90s Supermodel Mocha',
+      placementTip: 'Blur espresso lip liner gently inward at the mouth corners for dimensional fullness.',
+      isCustomLook: true,
+      customLook: {
+        name: '90s Supermodel Mocha',
+        lipLinerHex: '#422019',
+        lipFillHex: '#A06253',
+        lipFinish: wantsGloss ? 'glossy' : 'velvet',
+        blushHex: '#C27462',
+        blushPlacement: 'cheekbones',
+        bronzerHex: '#8A5236',
+        shadowHex: '#684336',
+        lashStyle: 'wispy',
+      },
+    };
+  }
+  if (/\b(cherry|cola|oxblood|wine|burgundy|bitten)\b/.test(q)) {
+    return {
+      reply: `A Cherry Cola glaze${faceNote}${toneNote} blends soft espresso liner into translucent oxblood-cherry pigment and wet glass gloss.`,
+      recommendedLookKey: 'cherry_cola',
+      recommendedLookName: 'Cherry Cola Vinyl',
+      placementTip: 'Keep lashes tightlined cleanly so the stained cherry-berry lip leads the look.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Cherry Cola Vinyl',
+        lipLinerHex: '#3D1519',
+        lipFillHex: '#871F31',
+        lipFinish,
+        blushHex: '#C2515E',
+        blushPlacement: 'cheekbones',
+        bronzerHex: '#8E5338',
+        shadowHex: '#6B3B3A',
+        lashStyle: 'wispy',
+      },
+    };
+  }
+  if (/\b(siren|fox|cat|office|night|smoky|goth|dark|vampy)\b/.test(q)) {
+    return {
+      reply: `Sleek siren-wing lashes and smoky espresso outer shading elongate your eyes${faceNote}, balanced with cool taupe contour and deep plum-berry lips.`,
+      recommendedLookKey: 'siren',
+      recommendedLookName: 'Smoky Fox Siren',
+      placementTip: 'Angle outer-corner shadow horizontally toward the temple for a lifted fox-eye silhouette.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Smoky Fox Siren',
+        lipLinerHex: '#381520',
+        lipFillHex: '#7A273B',
+        lipFinish: wantsGloss ? 'glossy' : 'velvet',
+        blushHex: '#B85C6E',
+        blushPlacement: 'cheekbones',
+        bronzerHex: '#7F5243',
+        shadowHex: '#4D3639',
+        lashStyle: 'siren-wing',
+      },
+    };
+  }
+  if (/\b(clean|minimal|natural|everyday|dewy|glass)\b/.test(q)) {
+    return {
+      reply: `An effortless everyday glass-skin glow${faceNote}${toneNote} with sheer peach-rose lip oil, sunlit bronzer, and whisper-soft wispy lashes.`,
+      recommendedLookKey: 'clean_girl',
+      recommendedLookName: 'Glass Skin Dewy Glow',
+      placementTip: 'Keep cheek pigment high on the cheekbone and sheer out the center lip gloss.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Glass Skin Dewy Glow',
+        lipLinerHex: '#7B4C43',
+        lipFillHex: '#C98578',
+        lipFinish: 'glossy',
+        blushHex: '#DE8885',
+        blushPlacement: 'cheekbones',
+        bronzerHex: '#9C694B',
+        shadowHex: '#A67C68',
+        lashStyle: 'wispy',
+      },
+    };
+  }
+  if (/\b(latte|caramel|toffee|gold|golden|bronze|warm)\b/.test(q)) {
+    return {
+      reply: `Sunlit golden-bronze and caramel tones${faceNote}${toneNote} warm the eyelids, cheek apples, and toasted terracotta lips.`,
+      recommendedLookKey: 'latte',
+      recommendedLookName: 'Golden Honey Latte',
+      placementTip: 'Sweep golden bronze softly over the upper cheekbones and center nose bridge.',
+      isCustomLook: true,
+      customLook: {
+        name: 'Golden Honey Latte',
+        lipLinerHex: '#592B1E',
+        lipFillHex: '#B8694C',
+        lipFinish,
+        blushHex: '#D1765A',
+        blushPlacement: 'sun-kissed-nose',
+        bronzerHex: '#9B5D36',
+        shadowHex: '#A16C3F',
+        lashStyle: 'wispy',
+      },
+    };
+  }
+  if (/\b(berry|strawberry|igari|flush|peach|coral|rose|pink)\b/.test(q)) {
+    const isBerry = /\b(berry|strawberry)\b/.test(q);
+    return {
+      reply: `A fresh watercolor berry-rose flush${faceNote}${toneNote} warms the upper cheeks and nose bridge with juicy ${lipFinish} lips.`,
+      recommendedLookKey: q.includes('igari') ? 'igari_blush' : 'strawberry',
+      recommendedLookName: isBerry ? 'Sunlit Berry Flush' : 'Soft Rosewater Flush',
+      placementTip: 'Place blush slightly higher along the upper cheek pad and carry a whisper across the nose.',
+      isCustomLook: true,
+      customLook: {
+        name: isBerry ? 'Sunlit Berry Flush' : 'Soft Rosewater Flush',
+        lipLinerHex: isBerry ? '#682236' : '#733845',
+        lipFillHex: isBerry ? '#BE4766' : '#D17386',
+        lipFinish,
+        blushHex: isBerry ? '#D45672' : '#E37C8E',
+        blushPlacement: q.includes('igari') ? 'under-eye-igari' : 'sun-kissed-nose',
+        bronzerHex: '#966248',
+        shadowHex: '#AD6F7A',
+        lashStyle: q.includes('igari') ? 'douyin-spikes' : 'wispy',
+      },
+    };
+  }
+
+  return {
+    reply: `I curated a tailored editorial look${faceNote}${toneNote} featuring diffused rosewood blush, espresso tightline lashes, and a blended lip combo.`,
+    recommendedLookKey: 'soft_glam',
+    recommendedLookName: 'Bespoke Editorial Glow',
+    placementTip: 'Sweep blush diagonally toward the temple and softly blur the center lip tint.',
+    isCustomLook: true,
+    customLook: {
+      name: 'Bespoke Editorial Glow',
+      lipLinerHex: '#592A22',
+      lipFillHex: '#B6635E',
+      lipFinish,
+      blushHex: '#D87279',
+      blushPlacement: 'cheekbones',
+      bronzerHex: '#945B3B',
+      shadowHex: '#7A4F3E',
+      lashStyle: 'wispy',
+    },
+  };
+}
+
 export async function askLumiereStylist(payload: {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -242,24 +455,33 @@ export async function askLumiereStylist(payload: {
     detectedSkinHex?: string;
   };
 }): Promise<StylistChatResponse> {
-  const res = await fetch('/api/stylist', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  try {
+    const res = await fetch('/api/stylist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
 
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Could not reach LUMIÈRE Stylist.');
+    if (!res.ok) {
+      return buildClientLocalStylistFallback(payload.message, payload.scanContext);
+    }
+
+    const data = await res.json();
+    if (!data || data.error) {
+      return buildClientLocalStylistFallback(payload.message, payload.scanContext);
+    }
+
+    return {
+      reply: data.reply || 'Here is a bespoke editorial pairing for your features.',
+      recommendedLookKey: resolveLookKey(data.recommendedLookKey),
+      recommendedLookName: data.recommendedLookName || getLookByKey(data.recommendedLookKey).name,
+      placementTip: data.placementTip || '',
+      isCustomLook: Boolean(data.isCustomLook),
+      customLook: normalizeCustomLook(data.customLook),
+    };
+  } catch {
+    return buildClientLocalStylistFallback(payload.message, payload.scanContext);
   }
-  return {
-    reply: data.reply,
-    recommendedLookKey: resolveLookKey(data.recommendedLookKey),
-    recommendedLookName: data.recommendedLookName || getLookByKey(data.recommendedLookKey).name,
-    placementTip: data.placementTip || '',
-    isCustomLook: Boolean(data.isCustomLook),
-    customLook: normalizeCustomLook(data.customLook),
-  };
 }
 
 export type RetailerName = 'Konvy' | 'Eveandboy' | 'Sephora Thailand';

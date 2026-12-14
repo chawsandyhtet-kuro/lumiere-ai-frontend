@@ -1738,7 +1738,7 @@ export function renderMakeupOnCanvas(
   }
 
   // =========================================================================
-  // 5. SOFT-SMUDGED TIKTOK 3-STEP LIP COMBO (Texture-Preserving, Zero Wireframe)
+  // 5. PHOTOGRAPHIC LIP BLENDING (Zero Stroke + Blur(6px) Liner + Soft-Light/Overlay)
   // =========================================================================
   if (z.lips > 0.02) {
     ctx.save();
@@ -1757,13 +1757,13 @@ export function renderMakeupOnCanvas(
     );
     const lipHeight = Math.max(8, lowerLip.y - cupidsBow.y);
 
-    // Subtle anatomical overline at Cupid's bow & lower center while hugging mouth corners
+    // Minimal anatomical lip contour expansion (no exaggerated sticker edges)
     const overlineMult =
       look.key === 'thai_glam' || look.key === 'siren' || look.key === 'cherry_cola'
-        ? 0.011
+        ? 0.007
         : look.key === 'clean_girl'
-        ? 0.004
-        : 0.008;
+        ? 0.003
+        : 0.005;
     const sculptedOuterLipPts = LIPS_OUTER.map((idx, k) => {
       const p = outerLipPts[k];
       const isCorner = idx === 61 || idx === 291;
@@ -1772,12 +1772,12 @@ export function renderMakeupOnCanvas(
       const dx = p.x - lipCenter.x;
       const dy = p.y - lipCenter.y;
       const len = Math.hypot(dx, dy) || 1;
-      const weight = isCorner ? 0.12 : isCupidsPeakOrCenter || isBottomCenter ? 1.15 : 0.62;
-      const expand = Math.max(0.4, faceSpan * overlineMult * weight);
+      const weight = isCorner ? 0.1 : isCupidsPeakOrCenter || isBottomCenter ? 1.05 : 0.55;
+      const expand = Math.max(0.3, faceSpan * overlineMult * weight);
       return { x: p.x + (dx / len) * expand, y: p.y + (dy / len) * expand };
     });
 
-    // Clip everything inside outer lip contour (excluding inner mouth opening)
+    // Clip everything strictly inside outer lip polygon (excluding inner mouth opening)
     ctx.beginPath();
     traceSmoothLoop(ctx, sculptedOuterLipPts, true);
     traceSmoothLoop(ctx, innerLipPts, true);
@@ -1785,113 +1785,81 @@ export function renderMakeupOnCanvas(
 
     const isVelvetLook = r.lipStyle === 'vampy_velvet';
     const isSheerCleanGirl = look.key === 'clean_girl';
-    const isBittenCore =
-      r.lipStyle === 'gradient_jelly' ||
-      r.lipStyle === 'bitten_stain' ||
-      r.lipStyle === 'juicy_balm';
 
-    // STEP 2A: Texture-Preserving Multi-Tone Base Tint (multiply + soft-light; capped source-over on rich skin)
-    const baseMultiplyAlpha = isSheerCleanGirl
-      ? clamp(tp.lipOpacity * 0.56 * intensity * z.lips, 0.22, 0.42)
-      : isVelvetLook
-      ? clamp(tp.lipOpacity * 0.78 * intensity * z.lips, 0.44, 0.68)
-      : clamp(tp.lipOpacity * 0.66 * intensity * z.lips, 0.34, 0.58);
-
-    const baseSoftLightAlpha = isSheerCleanGirl
-      ? clamp(tp.lipOpacity * 0.45 * intensity * z.lips, 0.18, 0.36)
-      : clamp(tp.lipOpacity * 0.62 * intensity * z.lips, 0.28, 0.52);
-
-    ctx.save();
-    if ('filter' in ctx) ctx.filter = 'blur(1.5px)';
-
-    if (isRichSkin) {
-      // Gentle translucent veil capped at 0.35-0.44 on tan/deep skin so natural lip creases remain visible
-      const richVeilAlpha = clamp(
-        tp.lipOpacity * (tier === 'deep' ? 0.54 : 0.48) * intensity * z.lips,
-        0.24,
-        tier === 'deep' ? 0.44 : 0.38
-      );
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = hexToRgba(tp.lipColor, richVeilAlpha);
-      ctx.fillRect(0, 0, width, height);
-    }
-
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = hexToRgba(tp.lipColor, baseMultiplyAlpha);
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.globalCompositeOperation = 'soft-light';
-    ctx.fillStyle = hexToRgba(tp.lipColor, baseSoftLightAlpha);
-    ctx.fillRect(0, 0, width, height);
-    ctx.restore();
-
-    // STEP 1: Soft, Inward-Fading Blurred Lip Liner Band (blur(4px), multiply blend, ZERO sharp stroke)
-    const linerOpacity = isSheerCleanGirl
-      ? clamp(0.58 * intensity * z.lips, 0.32, 0.65)
-      : clamp((0.68 + 0.12 * tp.lipOpacity) * intensity * z.lips, 0.58, 0.8);
-    const linerBandRx = clamp(faceSpan * (isSheerCleanGirl ? 0.011 : 0.015), 2.4, 5.8);
-    const linerBandRy = clamp(linerBandRx * 0.86, 2.0, 5.0);
-    const closedPerimeterPts = [...sculptedOuterLipPts, sculptedOuterLipPts[0]];
+    // STEP A: Translucent Base Lip Wash (soft-light + overlay ONLY, keeping real lip lines 100% visible)
+    const baseSoftLight = isSheerCleanGirl
+      ? clamp(0.42 * intensity * z.lips, 0.18, 0.48)
+      : clamp((0.52 + 0.16 * tp.lipOpacity) * intensity * z.lips, 0.34, 0.68);
+    const baseOverlay = isSheerCleanGirl
+      ? clamp(0.2 * intensity * z.lips, 0.08, 0.25)
+      : clamp((0.26 + 0.12 * tp.lipOpacity) * intensity * z.lips, 0.18, 0.38);
 
     ctx.save();
     if ('filter' in ctx) ctx.filter = 'blur(4px)';
-    ctx.globalCompositeOperation = 'multiply';
-    drawSoftRibbon(
-      ctx,
-      closedPerimeterPts,
-      linerBandRx,
-      linerBandRy,
-      tp.lipLinerColor,
-      linerOpacity,
-      'wide'
-    );
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = hexToRgba(tp.lipColor, baseSoftLight);
+    ctx.fillRect(0, 0, width, height);
 
-    if (isRichSkin) {
-      // Subtle translucent warmth on deep/tan lip perimeter while keeping blurred edge & creases intact
-      ctx.globalCompositeOperation = 'source-over';
-      drawSoftRibbon(
-        ctx,
-        closedPerimeterPts,
-        linerBandRx * 0.88,
-        linerBandRy * 0.82,
-        tp.lipLinerColor,
-        clamp(linerOpacity * 0.44, 0.22, 0.38),
-        'wide'
-      );
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.fillStyle = hexToRgba(tp.lipColor, baseOverlay);
+    ctx.fillRect(0, 0, width, height);
+
+    // Slight natural multiply depth only for deep vampy/editorial shades on lighter skin
+    if (isVelvetLook && tier !== 'deep') {
       ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = hexToRgba(tp.lipColor, clamp(0.24 * intensity * z.lips, 0.1, 0.3));
+      ctx.fillRect(0, 0, width, height);
     }
+    ctx.restore();
 
-    // Slightly thicker blurred liner at Cupid's bow & lower center lip + shaded mouth corners
-    if (!isSheerCleanGirl) {
-      drawSoftRibbon(
-        ctx,
-        [3, 4, 5, 6, 7].map((i) => sculptedOuterLipPts[i]),
-        linerBandRx * 1.18,
-        linerBandRy * 1.08,
-        tp.lipLinerColor,
-        clamp(linerOpacity * 0.78, 0.45, 0.74),
-        'wide'
-      );
-      drawSoftRibbon(
-        ctx,
-        [14, 15, 16].map((i) => sculptedOuterLipPts[i]),
-        linerBandRx * 1.22,
-        linerBandRy * 1.1,
-        tp.lipLinerColor,
-        clamp(linerOpacity * 0.76, 0.45, 0.72),
-        'wide'
-      );
-    }
+    // STEP B: Soft-Blurred Inner Perimeter Lip Liner (ctx.filter = "blur(6px)", multiply, ZERO stroke)
+    // Lowered to 0.28 on Rich Deep skin so it blends naturally without a dark ring; 0.35-0.48 otherwise.
+    const linerAlpha =
+      tier === 'deep'
+        ? clamp(0.28 * intensity * z.lips, 0.14, 0.32)
+        : isSheerCleanGirl
+        ? clamp(0.32 * intensity * z.lips, 0.16, 0.38)
+        : clamp((0.35 + 0.13 * tp.lipOpacity) * intensity * z.lips, 0.35, 0.48);
 
+    // Build expanded outer boundary (beyond clip) & slightly contracted inner lip path for smooth inward blur gradient
+    const expandedOuterPts = sculptedOuterLipPts.map((p) => {
+      const dx = p.x - lipCenter.x;
+      const dy = p.y - lipCenter.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const pad = clamp(faceSpan * 0.015, 2.5, 6);
+      return { x: p.x + (dx / len) * pad, y: p.y + (dy / len) * pad };
+    });
+    const contractedInnerRingPts = LIPS_OUTER.map((idx, k) => {
+      const p = sculptedOuterLipPts[k];
+      const isCorner = idx === 61 || idx === 291;
+      const isCupidsOrBottomCenter =
+        idx === 37 || idx === 0 || idx === 267 || idx === 84 || idx === 17 || idx === 314;
+      const pull = isCorner ? 0.08 : isCupidsOrBottomCenter ? 0.24 : 0.18;
+      return {
+        x: p.x + (lipCenter.x - p.x) * pull,
+        y: p.y + (lipCenter.y - p.y) * pull,
+      };
+    });
+
+    ctx.save();
+    if ('filter' in ctx) ctx.filter = 'blur(6px)';
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = hexToRgba(tp.lipLinerColor, linerAlpha);
+    ctx.beginPath();
+    traceSmoothLoop(ctx, expandedOuterPts, true);
+    traceSmoothLoop(ctx, contractedInnerRingPts, true);
+    ctx.fill('evenodd');
+
+    // Soft feathered mouth-corner dimension
     const leftInnerCorner = pt(landmarks, 78, width, height);
     const rightInnerCorner = pt(landmarks, 308, width, height);
-    const cornerAlpha = clamp(linerOpacity * 0.68, 0.28, 0.65);
+    const cornerAlpha = clamp(linerAlpha * 0.85, 0.14, 0.42);
     fillSoftRadialEllipse(
       ctx,
-      leftCorner.x * 0.65 + leftInnerCorner.x * 0.35,
+      leftCorner.x * 0.64 + leftInnerCorner.x * 0.36,
       (leftCorner.y + leftInnerCorner.y) * 0.5,
-      lipHalfW * 0.28,
-      lipHeight * 0.34,
+      lipHalfW * 0.26,
+      lipHeight * 0.32,
       0.1,
       tp.lipLinerColor,
       cornerAlpha,
@@ -1899,10 +1867,10 @@ export function renderMakeupOnCanvas(
     );
     fillSoftRadialEllipse(
       ctx,
-      rightCorner.x * 0.65 + rightInnerCorner.x * 0.35,
+      rightCorner.x * 0.64 + rightInnerCorner.x * 0.36,
       (rightCorner.y + rightInnerCorner.y) * 0.5,
-      lipHalfW * 0.28,
-      lipHeight * 0.34,
+      lipHalfW * 0.26,
+      lipHeight * 0.32,
       -0.1,
       tp.lipLinerColor,
       cornerAlpha,
@@ -1910,228 +1878,171 @@ export function renderMakeupOnCanvas(
     );
     ctx.restore();
 
-    // STEP 2B: Contrasting Inner Center Tint Across Both Upper & Lower Lips (Blended via multiply + soft-light)
+    // STEP C: Translucent Soft-Light + Overlay Center Radial Gradients (keeps lip creases & pores crisp)
     const centerColor = tp.lipCenterColor || tp.lipColor;
-    const centerMultAlpha = isVelvetLook
-      ? clamp(0.46 * intensity * z.lips, 0.24, 0.52)
-      : isSheerCleanGirl
-      ? clamp(0.36 * intensity * z.lips, 0.2, 0.42)
-      : clamp((0.52 + 0.14 * tp.lipOpacity) * intensity * z.lips, 0.36, 0.68);
+    const centerSoftLight = isSheerCleanGirl
+      ? clamp(0.45 * intensity * z.lips, 0.2, 0.52)
+      : clamp(0.65 * intensity * z.lips, 0.36, 0.72);
+    const centerOverlay = isSheerCleanGirl
+      ? clamp(0.22 * intensity * z.lips, 0.1, 0.28)
+      : clamp(0.35 * intensity * z.lips, 0.18, 0.42);
 
-    const upperCenterPts: Point[] = [
-      pt(landmarks, 80, width, height),
-      pt(landmarks, 81, width, height),
-      pt(landmarks, 82, width, height),
-      upperSeam,
-      pt(landmarks, 312, width, height),
-      pt(landmarks, 311, width, height),
-      pt(landmarks, 310, width, height),
-      {
-        x: pt(landmarks, 269, width, height).x * 0.45 + pt(landmarks, 310, width, height).x * 0.55,
-        y: pt(landmarks, 269, width, height).y * 0.45 + pt(landmarks, 310, width, height).y * 0.55,
-      },
-      {
-        x: pt(landmarks, 267, width, height).x * 0.48 + pt(landmarks, 312, width, height).x * 0.52,
-        y: pt(landmarks, 267, width, height).y * 0.48 + pt(landmarks, 312, width, height).y * 0.52,
-      },
-      {
-        x: cupidsBow.x * 0.45 + upperSeam.x * 0.55,
-        y: cupidsBow.y * 0.45 + upperSeam.y * 0.55,
-      },
-      {
-        x: pt(landmarks, 37, width, height).x * 0.48 + pt(landmarks, 82, width, height).x * 0.52,
-        y: pt(landmarks, 37, width, height).y * 0.48 + pt(landmarks, 82, width, height).y * 0.52,
-      },
-      {
-        x: pt(landmarks, 39, width, height).x * 0.45 + pt(landmarks, 80, width, height).x * 0.55,
-        y: pt(landmarks, 39, width, height).y * 0.45 + pt(landmarks, 80, width, height).y * 0.55,
-      },
-    ];
-    const lowerCenterPts: Point[] = [
-      pt(landmarks, 88, width, height),
-      pt(landmarks, 178, width, height),
-      pt(landmarks, 87, width, height),
-      lipCenter,
-      pt(landmarks, 317, width, height),
-      pt(landmarks, 402, width, height),
-      pt(landmarks, 318, width, height),
-      {
-        x: pt(landmarks, 321, width, height).x * 0.46 + pt(landmarks, 318, width, height).x * 0.54,
-        y: pt(landmarks, 321, width, height).y * 0.46 + pt(landmarks, 318, width, height).y * 0.54,
-      },
-      {
-        x: pt(landmarks, 314, width, height).x * 0.55 + pt(landmarks, 317, width, height).x * 0.45,
-        y: pt(landmarks, 314, width, height).y * 0.55 + pt(landmarks, 317, width, height).y * 0.45,
-      },
-      {
-        x: lowerLip.x * 0.56 + lipCenter.x * 0.44,
-        y: lowerLip.y * 0.56 + lipCenter.y * 0.44,
-      },
-      {
-        x: pt(landmarks, 84, width, height).x * 0.55 + pt(landmarks, 87, width, height).x * 0.45,
-        y: pt(landmarks, 84, width, height).y * 0.55 + pt(landmarks, 87, width, height).y * 0.45,
-      },
-      {
-        x: pt(landmarks, 91, width, height).x * 0.46 + pt(landmarks, 88, width, height).x * 0.54,
-        y: pt(landmarks, 91, width, height).y * 0.46 + pt(landmarks, 88, width, height).y * 0.54,
-      },
-    ];
+    const upperCenterAnchor = {
+      x: (cupidsBow.x + upperSeam.x) * 0.5,
+      y: cupidsBow.y * 0.42 + upperSeam.y * 0.58,
+    };
+    const lowerCenterAnchor = {
+      x: (lipCenter.x + lowerLip.x) * 0.5,
+      y: lipCenter.y * 0.54 + lowerLip.y * 0.46,
+    };
 
     ctx.save();
-    if ('filter' in ctx) ctx.filter = `blur(${clamp(faceSpan * 0.018, 3.5, 8)}px)`;
+    if ('filter' in ctx) ctx.filter = 'blur(4px)';
 
-    if (isRichSkin && !isVelvetLook) {
-      // Capped translucent tint so lighter ombre centers stay distinguishable on tan/deep lips
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = hexToRgba(centerColor, clamp(centerMultAlpha * 0.62, 0.24, 0.42));
-      ctx.beginPath();
-      traceSmoothLoop(ctx, upperCenterPts, true);
-      ctx.fill();
-      ctx.beginPath();
-      traceSmoothLoop(ctx, lowerCenterPts, true);
-      ctx.fill();
-    }
-
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = hexToRgba(centerColor, centerMultAlpha);
-    ctx.beginPath();
-    traceSmoothLoop(ctx, upperCenterPts, true);
-    ctx.fill();
-    ctx.beginPath();
-    traceSmoothLoop(ctx, lowerCenterPts, true);
-    ctx.fill();
-
+    // Soft-light pigment wash across upper and lower center cushions
     ctx.globalCompositeOperation = 'soft-light';
-    ctx.fillStyle = hexToRgba(centerColor, clamp(centerMultAlpha * 0.72, 0.24, 0.48));
-    ctx.beginPath();
-    traceSmoothLoop(ctx, upperCenterPts, true);
-    ctx.fill();
-    ctx.beginPath();
-    traceSmoothLoop(ctx, lowerCenterPts, true);
-    ctx.fill();
+    fillSoftRadialEllipse(
+      ctx,
+      upperCenterAnchor.x,
+      upperCenterAnchor.y,
+      lipHalfW * 0.58,
+      lipHeight * 0.26,
+      0,
+      centerColor,
+      centerSoftLight,
+      'wide'
+    );
+    fillSoftRadialEllipse(
+      ctx,
+      lowerCenterAnchor.x,
+      lowerCenterAnchor.y,
+      lipHalfW * 0.64,
+      lipHeight * 0.34,
+      0,
+      centerColor,
+      centerSoftLight,
+      'wide'
+    );
 
-    if (isBittenCore) {
-      ctx.globalCompositeOperation = isRichSkin ? 'overlay' : 'multiply';
-      fillSoftRadialEllipse(
-        ctx,
-        lipCenter.x,
-        (upperSeam.y + lipCenter.y) * 0.5,
-        lipHalfW * 0.58,
-        lipHeight * 0.28,
-        0,
-        centerColor,
-        clamp(centerMultAlpha * 0.62, 0.22, 0.48),
-        'wide'
-      );
-    }
+    // Overlay luminosity & warmth layer without masking underlying lip texture
+    ctx.globalCompositeOperation = 'overlay';
+    fillSoftRadialEllipse(
+      ctx,
+      upperCenterAnchor.x,
+      upperCenterAnchor.y,
+      lipHalfW * 0.52,
+      lipHeight * 0.24,
+      0,
+      centerColor,
+      centerOverlay,
+      'wide'
+    );
+    fillSoftRadialEllipse(
+      ctx,
+      lowerCenterAnchor.x,
+      lowerCenterAnchor.y,
+      lipHalfW * 0.58,
+      lipHeight * 0.3,
+      0,
+      centerColor,
+      centerOverlay,
+      'wide'
+    );
     ctx.restore();
 
-    // STEP 3: Natural Soft Screen-Blended Lip Gloss Highlights (blur(2.5px), zero sharp painted streaks)
+    // STEP D: Photographic Wet Gloss Highlights (blur(3px), screen blend, ~0.55 alpha)
     if (r.lipGloss >= 0.7) {
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      if ('filter' in ctx) ctx.filter = 'blur(2.5px)';
-      const maxGloss = isRichSkin ? 0.62 : 0.58;
-      const shine = clamp(maxGloss * r.lipGloss * intensity * z.lips, 0.24, maxGloss);
+      if ('filter' in ctx) ctx.filter = 'blur(3px)';
+      const maxGloss = isRichSkin ? 0.58 : 0.55;
+      const shine = clamp(maxGloss * r.lipGloss * intensity * z.lips, 0.22, maxGloss);
 
-      // Soft curved gloss cushion across the fullness of the lower lip pad
+      // Curved soft gloss reflection across the lower lip center pad
       const lowArchPts = [88, 178, 87, 14, 317, 402, 318].map((idx, i) => {
         const innerP = pt(landmarks, idx, width, height);
         const outerIdx = [91, 181, 84, 17, 314, 405, 321][i];
         const outerP = pt(landmarks, outerIdx, width, height);
         return {
-          x: innerP.x * 0.55 + outerP.x * 0.45,
-          y: innerP.y * 0.55 + outerP.y * 0.45,
+          x: innerP.x * 0.54 + outerP.x * 0.46,
+          y: innerP.y * 0.54 + outerP.y * 0.46,
         };
       });
 
       drawSoftRibbon(
         ctx,
         lowArchPts.slice(1, 6),
-        lipHalfW * 0.16,
-        lipHeight * 0.14,
+        lipHalfW * 0.15,
+        lipHeight * 0.13,
         tp.lipGlossTint,
-        shine * 0.82,
+        shine * 0.86,
         'wide'
       );
 
-      // Soft lower lip pillow highlight
+      // Soft warm-ivory specular pillow bounce on center pad of lower lip
       const lowerPadY = lipCenter.y + (lowerLip.y - lipCenter.y) * 0.46;
       fillSoftRadialEllipse(
         ctx,
-        lipCenter.x - lipHalfW * 0.18,
+        lipCenter.x - lipHalfW * 0.16,
         lowerPadY,
-        lipHalfW * 0.22,
-        lipHeight * 0.13,
+        lipHalfW * 0.2,
+        lipHeight * 0.12,
         -0.08,
-        '#FFFFFF',
-        shine * 0.68,
+        '#FFFDF9',
+        shine * 0.78,
         'wide'
       );
       fillSoftRadialEllipse(
         ctx,
-        lipCenter.x + lipHalfW * 0.18,
+        lipCenter.x + lipHalfW * 0.16,
         lowerPadY,
-        lipHalfW * 0.22,
-        lipHeight * 0.13,
+        lipHalfW * 0.2,
+        lipHeight * 0.12,
         0.08,
-        '#FFFFFF',
-        shine * 0.64,
+        '#FFFDF9',
+        shine * 0.74,
         'wide'
       );
 
-      // Soft Cupid's bow peak highlights
+      // Soft Cupid's bow ridge reflection
       const leftPeak = pt(landmarks, 37, width, height);
       const rightPeak = pt(landmarks, 267, width, height);
       fillSoftRadialEllipse(
         ctx,
         leftPeak.x,
-        leftPeak.y + lipHeight * 0.12,
-        lipHalfW * 0.15,
-        lipHeight * 0.09,
+        leftPeak.y + lipHeight * 0.13,
+        lipHalfW * 0.14,
+        lipHeight * 0.085,
         -0.16,
-        '#FFFFFF',
-        shine * 0.62,
+        '#FFFDF9',
+        shine * 0.65,
         'wide'
       );
       fillSoftRadialEllipse(
         ctx,
         rightPeak.x,
-        rightPeak.y + lipHeight * 0.12,
-        lipHalfW * 0.15,
-        lipHeight * 0.09,
+        rightPeak.y + lipHeight * 0.13,
+        lipHalfW * 0.14,
+        lipHeight * 0.085,
         0.16,
-        '#FFFFFF',
-        shine * 0.62,
-        'wide'
-      );
-
-      // Soft wet center seam sheen
-      fillSoftRadialEllipse(
-        ctx,
-        lipCenter.x,
-        (upperSeam.y + lipCenter.y) * 0.5,
-        lipHalfW * 0.34,
-        lipHeight * 0.075,
-        0,
-        tp.lipGlossTint,
-        shine * 0.48,
+        '#FFFDF9',
+        shine * 0.65,
         'wide'
       );
       ctx.restore();
     } else if (r.lipGloss > 0.1) {
-      // Soft velvet-satin cushion dimension without vinyl glare
+      // Soft satin-velvet cushion reflection without vinyl glare
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       if ('filter' in ctx) ctx.filter = 'blur(3.5px)';
-      const satinAlpha = clamp(0.22 * intensity * z.lips, 0.08, 0.24);
+      const satinAlpha = clamp(0.2 * intensity * z.lips, 0.08, 0.24);
       const lowerMoundY = lipCenter.y + (lowerLip.y - lipCenter.y) * 0.45;
       fillSoftRadialEllipse(
         ctx,
         lipCenter.x,
         lowerMoundY,
-        lipHalfW * 0.42,
-        lipHeight * 0.16,
+        lipHalfW * 0.4,
+        lipHeight * 0.15,
         0,
         tp.lipGlossTint,
         satinAlpha,

@@ -15,15 +15,21 @@ async function resolveVisionFileset() {
   }
 }
 
-export async function createVideoFaceLandmarker(): Promise<FaceLandmarker> {
+export async function createVideoFaceLandmarker(forceCpu = false): Promise<FaceLandmarker> {
   const vision = await resolveVisionFileset();
   const baseConfig = {
     runningMode: 'VIDEO' as const,
     numFaces: 1,
-    minFaceDetectionConfidence: 0.5,
-    minFacePresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
+    minFaceDetectionConfidence: 0.35,
+    minFacePresenceConfidence: 0.35,
+    minTrackingConfidence: 0.35,
   };
+  if (forceCpu) {
+    return await FaceLandmarker.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'CPU' },
+      ...baseConfig,
+    });
+  }
   try {
     return await FaceLandmarker.createFromOptions(vision, {
       baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },
@@ -37,17 +43,26 @@ export async function createVideoFaceLandmarker(): Promise<FaceLandmarker> {
   }
 }
 
-export function getSharedImageFaceLandmarker(): Promise<FaceLandmarker> {
+export function getSharedImageFaceLandmarker(forceCpu = false): Promise<FaceLandmarker> {
+  if (forceCpu) {
+    cachedImageLandmarker = null;
+  }
   if (!cachedImageLandmarker) {
     cachedImageLandmarker = (async () => {
       const vision = await resolveVisionFileset();
       const baseConfig = {
         runningMode: 'IMAGE' as const,
         numFaces: 1,
-        minFaceDetectionConfidence: 0.45,
-        minFacePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
+        minFaceDetectionConfidence: 0.35,
+        minFacePresenceConfidence: 0.35,
+        minTrackingConfidence: 0.35,
       };
+      if (forceCpu) {
+        return await FaceLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'CPU' },
+          ...baseConfig,
+        });
+      }
       try {
         return await FaceLandmarker.createFromOptions(vision, {
           baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },

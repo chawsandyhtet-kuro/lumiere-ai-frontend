@@ -38,9 +38,9 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex flex-col bg-[#FAF7F5] text-[#181517]">
+      <div className="min-h-[100dvh] flex flex-col bg-[#FAF7F5] text-[#181517]">
         {/* Top Navbar: Mobile (LUMIÈRE. + Studio pill), Desktop 3-Zone Editorial Bar */}
-        <header className="fixed top-0 left-0 right-0 z-40 h-12 md:h-[72px] w-full bg-[#FAF7F5]/85 backdrop-blur-xl border-b border-[#181517]/8">
+        <header className="fixed top-0 left-0 right-0 z-40 h-14 md:h-[72px] w-full bg-[#FAF7F5]/85 backdrop-blur-xl border-b border-[#181517]/8">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4 md:gap-8">
             {/* Zone 1: Refined Editorial Serif Wordmark */}
             <button
@@ -103,22 +103,22 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateToStudio()}
-                className="md:hidden inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#BE2E5B] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                className="md:hidden min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#BE2E5B] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Studio</span>
-                <ArrowRight className="w-3 h-3" />
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
         </header>
 
-        {/* Main Content with clearance below fixed top bar + pb-28 on mobile for bottom dock */}
+        {/* Main Content with clearance below fixed top bar + safe-area mobile bottom clearance */}
         <main
-          className={`flex-1 pb-28 md:pb-0 ${
+          className={`flex-1 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-0 ${
             activeTab === 'home'
-              ? 'pt-12 md:pt-[72px]'
+              ? 'pt-14 md:pt-[72px]'
               : activeTab === 'studio'
-              ? 'pt-14 md:pt-28'
+              ? 'pt-16 md:pt-28'
               : 'pt-20 md:pt-28'
           }`}
         >
@@ -176,7 +176,7 @@ export default function App() {
         </main>
 
         {/* Clean Beauty-House Footer (padded clear on mobile above bottom dock) */}
-        <footer className="w-full border-t border-[#181517]/8 bg-white/60 backdrop-blur-md pb-24 md:pb-0">
+        <footer className="w-full border-t border-[#181517]/8 bg-white/60 backdrop-blur-md pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-0">
           <div className="max-w-6xl mx-auto px-6 py-7 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#665E61]">
             <p className="text-center sm:text-left">
               © 2026 LUMIÈRE.AI Beauty Studio <span aria-hidden="true">•</span> Camera frames are analyzed privately in real time and never stored.
@@ -184,7 +184,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateToStudio()}
-              className="inline-flex items-center gap-1.5 font-semibold text-[#BE2E5B] hover:text-[#A4244C] transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[44px] md:min-h-0 inline-flex items-center gap-1.5 font-semibold text-[#BE2E5B] hover:text-[#A4244C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <span>Launch Studio</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -195,7 +195,7 @@ export default function App() {
         {/* MOBILE FROSTED-GLASS BOTTOM APP DOCK (< 768px) */}
         <nav
           aria-label="Mobile Bottom Navigation"
-          className="md:hidden fixed bottom-3 inset-x-3 z-50 rounded-full bg-white/90 backdrop-blur-xl shadow-lg border border-black/5 px-1.5 py-1"
+          className="md:hidden fixed bottom-[calc(0.5rem+env(safe-area-inset-bottom))] inset-x-3 z-50 rounded-full bg-white/90 backdrop-blur-xl shadow-lg border border-black/5 px-1.5 py-1"
         >
           <div className="grid grid-cols-5 items-center">
             {(
